@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { api, auth, imageBlob, post, userEmail } from './client';
+import { api, clearSession, hasSession, imageBlob, login, post } from './client';
 
 type Role = 'student' | 'teacher' | 'admin';
 type User = { id: string; username: string; display_name: string; role: Role; group_id?: string; group_ids?: string[] };
 type Group = { id: string; name: string; experiment_ids: string[] };
 type Phase = { stem: string; image_url: string };
-type StudySet = { id: string; name: string; phases: Phase[] };
+type ModelingProblem = { id: string; name: string; phases: Phase[] };
+type StudySet = { id: string; name: string; problem_ids?: string[]; phases?: Phase[] };
 type Subgroup = { id: string; name: string; group_id: string; set_id: string; student_ids: string[]; positions: Record<string, number>; ready: Record<string, boolean> };
 type Message = { id: string; sender_id: string; sender_name: string; text: string; created_at: string };
-type Roster = { groups: Group[]; users: User[]; sets: StudySet[]; subgroups: Subgroup[] };
+type Roster = { groups: Group[]; users: User[]; modeling_problems: ModelingProblem[]; modeling_sets: StudySet[]; subgroups: Subgroup[] };
 type Home = { user: User; groups: Group[]; experiment_ids: string[] };
-type ModelingState = { subgroup: Subgroup; study_set: StudySet; stage: number; ready: boolean; messages: Message[] };
-type View = 'home' | 'admin' | 'results' | 'modeling' | 'logs';
+type ModelingState = { subgroup: Subgroup; study_set: StudySet & { phases: Phase[] }; stage: number; ready: boolean; messages: Message[] };
+type View = 'home' | 'accounts' | 'modelingAdmin' | 'results' | 'modeling' | 'logs';
 
 const experiments = [
   { id: 'modeling', name: '수학적 모델링', description: '문제를 함께 읽고 대화하며 해결합니다.', active: true },
@@ -38,33 +38,27 @@ function ProtectedImage({ assetId, alt, className }: { assetId: string; alt: str
   return src ? <img className={className} src={src} alt={alt} /> : <p className="hint">이미지를 불러오는 중…</p>;
 }
 
-function Login() {
+function Login({ onLogin, initialError }: { onLogin: () => Promise<void>; initialError?: string }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError || '');
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true);
-    try { await signInWithEmailAndPassword(auth, userEmail(username), password); }
-    catch { setError('아이디 또는 비밀번호를 확인하세요.'); }
+    try { await login(username, password); await onLogin(); }
+    catch (e) { clearSession(); setError((e as Error).message); }
     finally { setBusy(false); }
   }
 
   return <div className="login-layout">
-    <section className="login-art" aria-label="실험 플랫폼 소개">
+    <section className="login-art" aria-label="제작 정보">
       <div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="orbit orbit-three" />
-      <div className="art-content">
-        <div className="symbol">∑</div>
-        <p className="art-kicker">실험 통합 플랫폼</p>
-        <h1>생각을 나누고,<br />과정을 기록합니다.</h1>
-        <p>수학적 모델링 · MCCBA · 기하문제풀이</p>
-      </div>
-      <div className="art-foot">한 곳에서 이어지는 세 가지 실험</div>
+      <div className="art-foot">서울대학교 수학교육과 출신 연구진 제작</div>
     </section>
     <main className="login-form-area">
       <form className="login-form" onSubmit={submit}>
-        <p className="form-mark">실험 통합 플랫폼</p>
+        <p className="form-mark">수학 학습 플랫폼</p>
         <h2>로그인</h2>
         <p className="muted">배정받은 계정으로 시작하세요.</p>
         <label>아이디<input autoComplete="username" required value={username} onChange={e => setUsername(e.target.value)} /></label>
@@ -76,35 +70,35 @@ function Login() {
   </div>;
 }
 
-function Header({ user, back }: { user: User; back?: () => void }) {
+function Header({ user, back, onLogout }: { user: User; back?: () => void; onLogout: () => void }) {
   return <header className="site-header">
-    <div className="brand" onClick={back} role={back ? 'button' : undefined} tabIndex={back ? 0 : undefined} onKeyDown={e => { if (back && e.key === 'Enter') back(); }}><span className="brand-icon">∑</span> 실험 통합 플랫폼</div>
-    <div className="header-actions"><span>{user.display_name} <small>{user.role === 'admin' ? '관리자' : user.role === 'teacher' ? '교사' : '학생'}</small></span><button className="text-button" onClick={() => signOut(auth)}>로그아웃</button></div>
+    <div className="brand" onClick={back} role={back ? 'button' : undefined} tabIndex={back ? 0 : undefined} onKeyDown={e => { if (back && e.key === 'Enter') back(); }}><span className="brand-icon">ME</span> 수학 학습 플랫폼</div>
+    <div className="header-actions"><span>{user.display_name} <small>{user.role === 'admin' ? '관리자' : user.role === 'teacher' ? '교사' : '학생'}</small></span><button className="text-button" onClick={onLogout}>로그아웃</button></div>
   </header>;
 }
 
-function HomeView({ home, openAdmin, openModeling, openResults }: { home: Home; openAdmin: (role?: 'student' | 'teacher' | 'sets') => void; openModeling: () => void; openResults: (groupId: string) => void }) {
+function HomeView({ home, openAccounts, openModelingAdmin, openModeling, openResults }: { home: Home; openAccounts: (role?: 'student' | 'teacher') => void; openModelingAdmin: () => void; openModeling: () => void; openResults: (groupId: string) => void }) {
   const user = home.user;
   return <main className="page home-page">
-    <div className="page-intro"><p className="section-label">실험 선택</p><h1>{user.display_name}님, 오늘의 실험을 시작하세요.</h1><p>참여할 실험을 선택하면 해당 활동으로 이동합니다.</p></div>
-    {user.role === 'admin' && <div className="admin-strip"><div><strong>관리자 작업</strong><p>계정, GROUP, 소그룹과 실험 세트를 설정합니다.</p></div><div className="admin-strip-actions"><button className="secondary" onClick={() => openAdmin('student')}>학생 계정 만들기</button><button className="secondary" onClick={() => openAdmin('teacher')}>교사 계정 만들기</button><button className="text-button" onClick={() => openAdmin()}>전체 관리</button></div></div>}
+    <div className="page-intro"><p className="section-label">실험 선택</p><h1>{user.role === 'admin' ? '실험 준비하기' : `${user.display_name}님, 오늘의 실험을 시작하세요.`}</h1><p>참여할 실험을 선택하면 해당 활동으로 이동합니다.</p></div>
+    {user.role === 'admin' && <div className="admin-strip"><div><strong>그룹·계정 관리</strong><p>그룹을 만들고 학생·교사 계정을 연결합니다.</p></div><div className="admin-strip-actions"><button className="secondary" onClick={() => openAccounts('student')}>학생 계정 만들기</button><button className="secondary" onClick={() => openAccounts('teacher')}>교사 계정 만들기</button><button className="text-button" onClick={() => openAccounts()}>그룹·계정 관리</button></div></div>}
     <section className="experiments" aria-label="실험 목록">{experiments.map(experiment => {
       const available = experiment.active && (user.role === 'admin' || home.experiment_ids.includes(experiment.id));
       return <article className={`experiment-card ${!available ? 'disabled' : ''}`} key={experiment.id}>
         <div className="experiment-mark">{experiment.id === 'modeling' ? 'ƒ(x)' : experiment.id === 'mccba' ? 'M' : '△'}</div>
-        <div><h2>{experiment.name}</h2><p>{experiment.description}</p></div>
-        <button disabled={!available} onClick={user.role === 'student' ? openModeling : user.role === 'admin' ? () => openAdmin('sets') : () => document.querySelector('.group-section')?.scrollIntoView({ behavior: 'smooth' })}>{available ? '들어가기' : experiment.active ? '배정되지 않음' : '준비 중'}</button>
+        <div><h2>{user.role === 'student' && experiment.id === 'mccba' ? '문제풀이대화' : experiment.name}</h2><p>{experiment.description}</p></div>
+        <button disabled={!available} onClick={user.role === 'student' ? openModeling : user.role === 'admin' ? openModelingAdmin : () => document.querySelector('.group-section')?.scrollIntoView({ behavior: 'smooth' })}>{available ? '들어가기' : experiment.active ? '배정되지 않음' : '준비 중'}</button>
       </article>;
     })}</section>
-    {user.role !== 'student' && <section className="group-section"><div className="section-head"><h2>GROUP 결과</h2><p>{user.role === 'admin' ? '모든 GROUP의 학생별 진행 상황을 볼 수 있습니다.' : '연결된 GROUP의 학생별 진행 상황을 볼 수 있습니다.'}</p></div>
-      <div className="group-grid">{home.groups.map(group => <button className="group-card" key={group.id} onClick={() => openResults(group.id)}><span>{group.name}</span><strong>결과 보기</strong></button>)}{home.groups.length === 0 && <p className="empty">표시할 GROUP이 없습니다.</p>}</div>
+    {user.role !== 'student' && <section className="group-section"><div className="section-head"><h2>그룹 결과</h2><p>{user.role === 'admin' ? '모든 그룹의 학생별 진행 상황을 볼 수 있습니다.' : '연결된 그룹의 학생별 진행 상황을 볼 수 있습니다.'}</p></div>
+      <div className="group-grid">{home.groups.map(group => <button className="group-card" key={group.id} onClick={() => openResults(group.id)}><span>{group.name}</span><strong>결과 보기</strong></button>)}{home.groups.length === 0 && <p className="empty">표시할 그룹이 없습니다.</p>}</div>
     </section>}
   </main>;
 }
 
-function AdminView({ back, initialRole }: { back: () => void; initialRole?: 'student' | 'teacher' | 'sets' }) {
+function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'accounts' | 'modeling'; initialRole?: 'student' | 'teacher' }) {
   const [roster, setRoster] = useState<Roster | null>(null);
-  const [tab, setTab] = useState<'groups' | 'users' | 'sets' | 'subgroups'>(initialRole === 'sets' ? 'sets' : initialRole ? 'users' : 'groups');
+  const [tab, setTab] = useState<'groups' | 'users' | 'problems' | 'sets' | 'subgroups'>(scope === 'modeling' ? 'problems' : initialRole ? 'users' : 'groups');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -116,9 +110,16 @@ function AdminView({ back, initialRole }: { back: () => void; initialRole?: 'stu
   const [role, setRole] = useState<'student' | 'teacher'>(initialRole === 'teacher' ? 'teacher' : 'student');
   const [userGroup, setUserGroup] = useState('');
   const [teacherGroups, setTeacherGroups] = useState<string[]>([]);
+  const [bulkPrefix, setBulkPrefix] = useState('');
+  const [bulkStart, setBulkStart] = useState(1);
+  const [bulkEnd, setBulkEnd] = useState(6);
+  const [bulkGroup, setBulkGroup] = useState('');
+  const [problemName, setProblemName] = useState('');
+  const [problemPhases, setProblemPhases] = useState<Phase[]>(Array.from({ length: 5 }, () => ({ stem: '', image_url: '' })));
+  const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
   const [setName, setSetName] = useState('');
-  const [phases, setPhases] = useState<Phase[]>(Array.from({ length: 20 }, () => ({ stem: '', image_url: '' })));
-  const [selectedQuestion, setSelectedQuestion] = useState(0);
+  const [setProblemIds, setSetProblemIds] = useState<string[]>(['', '', '', '']);
+  const [editingSetId, setEditingSetId] = useState<string | null>(null);
   const [subgroupName, setSubgroupName] = useState('');
   const [subgroupGroup, setSubgroupGroup] = useState('');
   const [subgroupSet, setSubgroupSet] = useState('');
@@ -140,32 +141,134 @@ function AdminView({ back, initialRole }: { back: () => void; initialRole?: 'stu
 
   async function upload(index: number, file: File) {
     setError(''); setBusy(true);
-    try { const form = new FormData(); form.append('file', file); const result = await api<{ url: string }>('/admin/uploads', { method: 'POST', body: form }); setPhases(current => current.map((p, i) => i === index ? { ...p, image_url: result.url } : p)); }
+    try { const form = new FormData(); form.append('file', file); const result = await api<{ url: string }>('/admin/uploads', { method: 'POST', body: form }); setProblemPhases(current => current.map((p, i) => i === index ? { ...p, image_url: result.url } : p)); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
 
-  const groupStudents = roster?.users.filter(u => u.role === 'student' && u.group_id === subgroupGroup) || [];
-  return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">관리자</p><h1>실험 운영</h1><p>계정과 GROUP, 문제 세트를 설정합니다.</p></div>
-    <nav className="tabs" aria-label="관리 항목">{([['groups', 'GROUP'], ['users', '계정'], ['sets', '실험 세트'], ['subgroups', '소그룹']] as const).map(([key, title]) => <button className={tab === key ? 'active' : ''} key={key} onClick={() => { setTab(key); setError(''); setNotice(''); }}>{title}</button>)}</nav>
+  function resetProblemEditor() {
+    setEditingProblemId(null);
+    setProblemName('');
+    setProblemPhases(Array.from({ length: 5 }, () => ({ stem: '', image_url: '' })));
+  }
+
+  function editProblem(problem: ModelingProblem) {
+    setEditingProblemId(problem.id);
+    setProblemName(problem.name);
+    setProblemPhases(problem.phases.map(phase => ({ ...phase })));
+    setError(''); setNotice('');
+    document.querySelector('.problem-editor')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  async function saveProblem() {
+    if (!problemName.trim() || problemPhases.some(phase => !phase.stem.trim()) || busy) return;
+    if (editingProblemId && roster?.modeling_sets.some(set => set.problem_ids?.includes(editingProblemId)) &&
+      !window.confirm('이 문제를 사용하는 실험 세트에도 수정 내용이 바로 반영됩니다. 저장할까요?')) return;
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      const body = { name: problemName.trim(), phases: problemPhases };
+      if (editingProblemId) await api(`/admin/modeling/problems/${editingProblemId}`, { method: 'PUT', body: JSON.stringify(body) });
+      else await post('/admin/modeling/problems', body);
+      await refresh();
+      setNotice(editingProblemId ? '모델링 문제를 수정했습니다.' : '모델링 문제를 만들었습니다.');
+      resetProblemEditor();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  function resetSetEditor() {
+    setEditingSetId(null);
+    setSetName('');
+    setSetProblemIds(['', '', '', '']);
+  }
+
+  function editSet(studySet: StudySet) {
+    setEditingSetId(studySet.id);
+    setSetName(studySet.name);
+    setSetProblemIds([...(studySet.problem_ids || [])]);
+    setError(''); setNotice('');
+    document.querySelector('.set-editor')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  async function saveSet() {
+    if (!setName.trim() || setProblemIds.length !== 4 || setProblemIds.some(id => !id) || new Set(setProblemIds).size !== 4 || busy) return;
+    if (editingSetId && roster?.subgroups.some(subgroup => subgroup.set_id === editingSetId) &&
+      !window.confirm('이 세트를 사용하는 소그룹의 문제 순서에도 수정 내용이 바로 반영됩니다. 저장할까요?')) return;
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      const body = { name: setName.trim(), problem_ids: setProblemIds };
+      if (editingSetId) await api(`/admin/modeling/sets/${editingSetId}`, { method: 'PUT', body: JSON.stringify(body) });
+      else await post('/admin/modeling/sets', body);
+      await refresh();
+      setNotice(editingSetId ? '실험 세트를 수정했습니다.' : '실험 세트를 만들었습니다.');
+      resetSetEditor();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  const normalizedPrefix = bulkPrefix.trim().toLowerCase();
+  const bulkCount = bulkEnd - bulkStart + 1;
+  const bulkIds = Number.isSafeInteger(bulkStart) && Number.isSafeInteger(bulkEnd) && bulkStart >= 1 && bulkCount >= 1 && bulkCount <= 100
+    ? Array.from({ length: bulkCount }, (_, index) => `${normalizedPrefix}${String(bulkStart + index).padStart(2, '0')}`)
+    : [];
+  const bulkValid = /^[a-z0-9._-]+$/.test(normalizedPrefix) && bulkIds.length > 0 && bulkIds.every(id => id.length >= 6 && id.length <= 32);
+
+  async function createBulkStudents(event: FormEvent) {
+    event.preventDefault();
+    if (!bulkValid || !bulkGroup || busy) return;
+    if (!window.confirm(`${bulkIds[0]}부터 ${bulkIds[bulkIds.length - 1]}까지 학생 계정 ${bulkIds.length}개를 만들까요? 각 임시 비밀번호는 아이디와 같습니다.`)) return;
+    setError(''); setNotice(''); setBusy(true);
+    let created = 0;
+    let failedId = '';
+    try {
+      for (const id of bulkIds) {
+        failedId = id;
+        await post('/admin/users', { username: id, password: id, display_name: id, role: 'student', group_id: bulkGroup });
+        created += 1;
+      }
+      setNotice(`학생 계정 ${created}개를 만들었습니다. 임시 비밀번호는 각 아이디와 같습니다.`);
+    } catch (e) {
+      setError(`${created}개를 만든 뒤 ${failedId}에서 중단됐습니다: ${(e as Error).message}`);
+    } finally {
+      try { await refresh(); } catch (e) { setError(`계정 목록을 새로고침하지 못했습니다: ${(e as Error).message}`); }
+      setBusy(false);
+    }
+  }
+
+  const groupStudents = roster?.users.filter(u => u.role === 'student' && u.group_id === subgroupGroup)
+    .sort((a, b) => a.username.localeCompare(b.username, 'en', { numeric: true, sensitivity: 'base' })) || [];
+  const tabs = scope === 'accounts' ? [['groups', '그룹'], ['users', '계정']] as const : [['problems', '모델링 문제'], ['sets', '실험 세트'], ['subgroups', '소그룹']] as const;
+  return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">관리자</p><h1>{scope === 'accounts' ? '그룹·계정 관리' : '수학적 모델링 관리'}</h1><p>{scope === 'accounts' ? '그룹을 만들고 학생·교사 계정을 연결합니다.' : '실험 세트를 만들고 소그룹을 배정합니다.'}</p></div>
+    <nav className="tabs" aria-label="관리 항목">{tabs.map(([key, title]) => <button className={tab === key ? 'active' : ''} key={key} onClick={() => { setTab(key); setError(''); setNotice(''); }}>{title}</button>)}</nav>
     <ErrorLine message={error} />{notice && <p className="success" role="status">{notice}</p>}
     {!roster ? <p>불러오는 중…</p> : <div className="admin-content">
-      {tab === 'groups' && <><section className="panel"><h2>GROUP 만들기</h2><form onSubmit={e => { e.preventDefault(); act(() => post('/admin/groups', { name: groupName, experiment_ids: groupExperiments }), 'GROUP을 만들었습니다.').then(() => setGroupName('')); }}>
-        <label>GROUP 이름<input required value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="예: 1학년 A반" /></label>
+      {tab === 'groups' && <><section className="panel"><h2>그룹 만들기</h2><form onSubmit={e => { e.preventDefault(); act(() => post('/admin/groups', { name: groupName, experiment_ids: groupExperiments }), '그룹을 만들었습니다.').then(() => setGroupName('')); }}>
+        <label>그룹 이름<input required value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="예: 1학년 A반" /></label>
         <fieldset><legend>참여할 실험</legend>{experiments.map(exp => <label className="check" key={exp.id}><input type="checkbox" checked={groupExperiments.includes(exp.id)} onChange={() => toggle(groupExperiments, exp.id, setGroupExperiments)} />{exp.name}</label>)}</fieldset>
-        <button className="primary" disabled={busy}>GROUP 만들기</button></form></section><section className="panel list-panel"><h2>등록된 GROUP</h2>{roster.groups.map(g => <div className="list-row" key={g.id}><strong>{g.name}</strong><small>{g.experiment_ids.map(id => experiments.find(e => e.id === id)?.name || id).join(', ')}</small></div>)}{roster.groups.length === 0 && <p className="empty">먼저 GROUP을 만들어 주세요.</p>}</section></>}
-      {tab === 'users' && <><section className="panel"><h2>계정 만들기</h2><form onSubmit={e => { e.preventDefault(); act(() => post('/admin/users', { username, password, display_name: displayName, role, group_id: role === 'student' ? userGroup : null, group_ids: role === 'teacher' ? teacherGroups : [] }), '계정을 만들었습니다.').then(() => { setUsername(''); setPassword(''); setDisplayName(''); }); }}>
+        <button className="primary" disabled={busy}>그룹 만들기</button></form></section><section className="panel list-panel"><h2>등록된 그룹</h2>{roster.groups.map(g => <div className="list-row" key={g.id}><strong>{g.name}</strong><small>{g.experiment_ids.map(id => experiments.find(e => e.id === id)?.name || id).join(', ')}</small></div>)}{roster.groups.length === 0 && <p className="empty">먼저 그룹을 만들어 주세요.</p>}</section></>}
+      {tab === 'users' && <><div className="account-forms"><section className="panel"><h2>계정 만들기</h2><form onSubmit={e => { e.preventDefault(); act(() => post('/admin/users', { username, password, display_name: displayName, role, group_id: role === 'student' ? userGroup : null, group_ids: role === 'teacher' ? teacherGroups : [] }), '계정을 만들었습니다.').then(() => { setUsername(''); setPassword(''); setDisplayName(''); }); }}>
         <div className="role-choice"><label className="check"><input type="radio" checked={role === 'student'} onChange={() => setRole('student')} />학생</label><label className="check"><input type="radio" checked={role === 'teacher'} onChange={() => setRole('teacher')} />교사</label></div>
         <label>이름<input required value={displayName} onChange={e => setDisplayName(e.target.value)} /></label><label>아이디<input required minLength={3} value={username} onChange={e => setUsername(e.target.value)} placeholder="영문 소문자와 숫자" /></label><label>임시 비밀번호<input required type="password" minLength={6} value={password} onChange={e => setPassword(e.target.value)} /></label>
-        {role === 'student' ? <label>소속 GROUP<select required value={userGroup} onChange={e => setUserGroup(e.target.value)}><option value="">선택</option>{roster.groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}</select></label> : <fieldset><legend>담당 GROUP</legend>{roster.groups.map(g => <label className="check" key={g.id}><input type="checkbox" checked={teacherGroups.includes(g.id)} onChange={() => toggle(teacherGroups, g.id, setTeacherGroups)} />{g.name}</label>)}</fieldset>}
-        <button className="primary" disabled={busy}>계정 만들기</button></form></section><section className="panel list-panel"><h2>등록된 계정</h2>{roster.users.map(u => <div className="list-row" key={u.id}><strong>{u.display_name} <small>({u.username})</small></strong><small>{u.role === 'admin' ? '관리자' : u.role === 'teacher' ? '교사' : '학생'} · {roster.groups.filter(g => g.id === u.group_id || u.group_ids?.includes(g.id)).map(g => g.name).join(', ')}</small></div>)}</section></>}
-      {tab === 'sets' && <><section className="panel set-editor"><h2>실험 세트 만들기</h2><p className="muted">4문제의 각 5단계에 문제 글과 사진을 입력합니다.</p><label>세트 이름<input required value={setName} onChange={e => setSetName(e.target.value)} placeholder="예: 모델링 1차 실험" /></label>
-        <div className="question-tabs">{[0, 1, 2, 3].map(q => <button className={selectedQuestion === q ? 'active' : ''} key={q} onClick={() => setSelectedQuestion(q)}>{q + 1}번 문제</button>)}</div>
-        {[0, 1, 2, 3, 4].map(p => { const index = selectedQuestion * 5 + p; return <div className="phase-editor" key={index}><h3>{p + 1}단계</h3><label>문제 글<textarea rows={4} value={phases[index].stem} onChange={e => setPhases(current => current.map((item, i) => i === index ? { ...item, stem: e.target.value } : item))} /></label><label>문제 사진<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e => e.target.files?.[0] && upload(index, e.target.files[0])} /></label>{phases[index].image_url && <ProtectedImage className="image-preview" assetId={phases[index].image_url} alt={`${selectedQuestion + 1}번 문제 ${p + 1}단계`} />}</div>; })}
-        <button className="primary" disabled={busy || !setName.trim() || phases.some(p => !p.stem.trim())} onClick={() => act(() => post('/admin/sets', { name: setName, phases }), '실험 세트를 저장했습니다.')}>{busy ? '저장 중…' : '실험 세트 저장'}</button><p className="hint">모든 단계의 문제 글을 입력한 뒤 저장할 수 있습니다. 사진은 필요한 단계에 올리세요.</p></section><section className="panel list-panel"><h2>저장된 세트</h2>{roster.sets.map(s => <div className="list-row" key={s.id}><strong>{s.name}</strong><small>4문제 · 20단계</small></div>)}{roster.sets.length === 0 && <p className="empty">저장된 세트가 없습니다.</p>}</section></>}
+        {role === 'student' ? <label>소속 그룹<select required value={userGroup} onChange={e => setUserGroup(e.target.value)}><option value="">선택</option>{roster.groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}</select></label> : <fieldset><legend>담당 그룹</legend>{roster.groups.map(g => <label className="check" key={g.id}><input type="checkbox" checked={teacherGroups.includes(g.id)} onChange={() => toggle(teacherGroups, g.id, setTeacherGroups)} />{g.name}</label>)}</fieldset>}
+        <button className="primary" disabled={busy}>계정 만들기</button></form></section>
+        <section className="panel"><h2>학생 계정 여러 개 만들기</h2><p className="muted">번호 앞에 0을 붙여 아이디를 만듭니다. 학생 이름과 임시 비밀번호도 각 아이디로 설정됩니다.</p>
+          <form onSubmit={createBulkStudents}>
+            <label>그룹 코드<input required value={bulkPrefix} onChange={e => setBulkPrefix(e.target.value.toLowerCase())} placeholder="그룹 코드를 입력하세요" /></label>
+            <div className="bulk-range"><label>시작 번호<input required type="number" min="1" value={bulkStart} onChange={e => setBulkStart(Number(e.target.value))} /></label><label>끝 번호<input required type="number" min={bulkStart} value={bulkEnd} onChange={e => setBulkEnd(Number(e.target.value))} /></label></div>
+            <label>소속 그룹<select required value={bulkGroup} onChange={e => setBulkGroup(e.target.value)}><option value="">선택</option>{roster.groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}</select></label>
+            <p className="bulk-preview">{bulkValid ? `${bulkIds[0]} ~ ${bulkIds[bulkIds.length - 1]} · ${bulkIds.length}개` : '공통 아이디와 번호를 확인하세요. 한 번에 최대 100개, 아이디는 6~32자입니다.'}</p>
+            <button className="primary" disabled={busy || !bulkValid || !bulkGroup}>{busy ? '처리 중…' : '학생 계정 만들기'}</button>
+          </form>
+        </section></div><section className="panel list-panel"><h2>등록된 계정</h2>{roster.users.map(u => <div className="list-row" key={u.id}><strong>{u.display_name} <small>({u.username})</small></strong><small>{u.role === 'admin' ? '관리자' : u.role === 'teacher' ? '교사' : '학생'} · {roster.groups.filter(g => g.id === u.group_id || u.group_ids?.includes(g.id)).map(g => g.name).join(', ')}</small></div>)}</section></>}
+      {tab === 'problems' && <><section className="panel problem-editor"><h2>{editingProblemId ? '모델링 문제 수정' : '모델링 문제 만들기'}</h2><p className="muted">문제 하나에 5단계의 글과 사진을 입력합니다.</p><label>문제 이름<input required value={problemName} onChange={e => setProblemName(e.target.value)} placeholder="예: 모델링 문제 A" /></label>
+        {problemPhases.map((phase, index) => <div className="phase-editor" key={index}><h3>{index + 1}단계</h3><label>문제 글<textarea rows={4} value={phase.stem} onChange={e => setProblemPhases(current => current.map((item, i) => i === index ? { ...item, stem: e.target.value } : item))} /></label><label>문제 사진<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e => e.target.files?.[0] && upload(index, e.target.files[0])} /></label>{phase.image_url && <><ProtectedImage className="image-preview" assetId={phase.image_url} alt={`${index + 1}단계 문제 자료`} /><button className="text-button remove-image" type="button" onClick={() => setProblemPhases(current => current.map((item, i) => i === index ? { ...item, image_url: '' } : item))}>사진 제거</button></>}</div>)}
+        <div className="editor-actions"><button className="primary" disabled={busy || !problemName.trim() || problemPhases.some(phase => !phase.stem.trim())} onClick={saveProblem}>{busy ? '저장 중…' : editingProblemId ? '문제 수정 저장' : '문제 저장'}</button>{editingProblemId && <button className="secondary" disabled={busy} onClick={resetProblemEditor}>취소</button>}</div></section><section className="panel list-panel"><h2>저장된 모델링 문제</h2>{roster.modeling_problems.map(problem => <div className="list-row" key={problem.id}><strong>{problem.name}</strong><small>5단계</small><button className="text-button list-action" onClick={() => editProblem(problem)}>수정</button></div>)}{roster.modeling_problems.length === 0 && <p className="empty">모델링 문제를 먼저 만들어 주세요.</p>}</section></>}
+      {tab === 'sets' && <><section className="panel set-editor"><h2>{editingSetId ? '실험 세트 수정' : '실험 세트 만들기'}</h2><p className="muted">저장된 모델링 문제 4개를 순서대로 선택합니다.</p><label>세트 이름<input required value={setName} onChange={e => setSetName(e.target.value)} placeholder="예: 모델링 1차 실험" /></label>
+        <div className="set-order">{[0, 1, 2, 3].map(index => <label key={index}>{index + 1}번 문제<select required value={setProblemIds[index] || ''} onChange={e => setSetProblemIds(current => current.map((id, i) => i === index ? e.target.value : id))}><option value="">문제 선택</option>{roster.modeling_problems.map(problem => <option key={problem.id} value={problem.id} disabled={setProblemIds.some((id, i) => i !== index && id === problem.id)}>{problem.name}</option>)}</select></label>)}</div>
+        <div className="editor-actions"><button className="primary" disabled={busy || !setName.trim() || setProblemIds.some(id => !id) || new Set(setProblemIds).size !== 4} onClick={saveSet}>{busy ? '저장 중…' : editingSetId ? '세트 수정 저장' : '세트 저장'}</button>{editingSetId && <button className="secondary" disabled={busy} onClick={resetSetEditor}>취소</button>}</div>{editingSetId && roster.subgroups.some(subgroup => subgroup.set_id === editingSetId) && <p className="hint">이 세트를 사용하는 소그룹에도 변경 사항이 바로 반영됩니다.</p>}</section><section className="panel list-panel"><h2>저장된 세트</h2>{roster.modeling_sets.map(studySet => <div className="list-row" key={studySet.id}><strong>{studySet.name}</strong><small>{studySet.problem_ids?.map((id, index) => `${index + 1}. ${roster.modeling_problems.find(problem => problem.id === id)?.name || '없는 문제'}`).join(' · ') || '이전 형식의 세트'}</small>{studySet.problem_ids && <button className="text-button list-action" onClick={() => editSet(studySet)}>수정</button>}</div>)}{roster.modeling_sets.length === 0 && <p className="empty">저장된 세트가 없습니다.</p>}</section></>}
       {tab === 'subgroups' && <><section className="panel"><h2>소그룹 만들기</h2><form onSubmit={e => { e.preventDefault(); act(() => post('/admin/subgroups', { name: subgroupName, group_id: subgroupGroup, set_id: subgroupSet, student_ids: selectedStudents }), '소그룹을 만들었습니다.').then(() => { setSubgroupName(''); setSelectedStudents([]); }); }}>
-        <label>소그룹 이름<input required value={subgroupName} onChange={e => setSubgroupName(e.target.value)} /></label><label>소속 GROUP<select required value={subgroupGroup} onChange={e => { setSubgroupGroup(e.target.value); setSelectedStudents([]); }}><option value="">선택</option>{roster.groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}</select></label><label>실험 세트<select required value={subgroupSet} onChange={e => setSubgroupSet(e.target.value)}><option value="">선택</option>{roster.sets.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}</select></label>
-        <fieldset><legend>학생 3명 선택 ({selectedStudents.length}/3)</legend>{groupStudents.map(u => <label className="check" key={u.id}><input type="checkbox" checked={selectedStudents.includes(u.id)} disabled={!selectedStudents.includes(u.id) && selectedStudents.length >= 3} onChange={() => toggle(selectedStudents, u.id, setSelectedStudents)} />{u.display_name} ({u.username})</label>)}{subgroupGroup && groupStudents.length < 3 && <p className="hint">이 GROUP에 학생 3명 이상을 먼저 등록하세요.</p>}</fieldset><button className="primary" disabled={busy || selectedStudents.length !== 3}>소그룹 만들기</button></form></section><section className="panel list-panel"><h2>등록된 소그룹</h2>{roster.subgroups.map(s => <div className="list-row" key={s.id}><strong>{s.name}</strong><small>{roster.groups.find(g => g.id === s.group_id)?.name} · {roster.sets.find(t => t.id === s.set_id)?.name}</small></div>)}{roster.subgroups.length === 0 && <p className="empty">등록된 소그룹이 없습니다.</p>}</section></>}
+        <label>소그룹 이름<input required value={subgroupName} onChange={e => setSubgroupName(e.target.value)} /></label><label>소속 그룹<select required value={subgroupGroup} onChange={e => { setSubgroupGroup(e.target.value); setSelectedStudents([]); }}><option value="">선택</option>{roster.groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}</select></label><label>실험 세트<select required value={subgroupSet} onChange={e => setSubgroupSet(e.target.value)}><option value="">선택</option>{roster.modeling_sets.filter(studySet => studySet.problem_ids?.length === 4).map(studySet => <option value={studySet.id} key={studySet.id}>{studySet.name}</option>)}</select></label>
+        <fieldset><legend>학생 3명 선택 ({selectedStudents.length}/3)</legend>{groupStudents.map(u => <label className="check" key={u.id}><input type="checkbox" checked={selectedStudents.includes(u.id)} disabled={!selectedStudents.includes(u.id) && selectedStudents.length >= 3} onChange={() => toggle(selectedStudents, u.id, setSelectedStudents)} />{u.display_name} ({u.username})</label>)}{subgroupGroup && groupStudents.length < 3 && <p className="hint">이 그룹에 학생 3명 이상을 먼저 등록하세요.</p>}</fieldset><button className="primary" disabled={busy || selectedStudents.length !== 3}>소그룹 만들기</button></form></section><section className="panel list-panel"><h2>등록된 소그룹</h2>{roster.subgroups.map(s => <div className="list-row" key={s.id}><strong>{s.name}</strong><small>{roster.groups.find(g => g.id === s.group_id)?.name} · {roster.modeling_sets.find(t => t.id === s.set_id)?.name}</small></div>)}{roster.subgroups.length === 0 && <p className="empty">등록된 소그룹이 없습니다.</p>}</section></>}
     </div>}
   </main>;
 }
@@ -174,7 +277,7 @@ function ResultsView({ groupId, user, back, openLogs }: { groupId: string; user:
   const [data, setData] = useState<{ group: Group; students: User[]; subgroups: Subgroup[] } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { api(`/groups/${groupId}/results`).then(setData).catch(e => setError(e.message)); }, [groupId]);
-  return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">{user.role === 'admin' ? '관리자 대시보드' : '교사 대시보드'}</p><h1>{data?.group.name || 'GROUP 결과'}</h1><p>학생별 진행 상황과 소그룹 대화 기록을 확인합니다.</p></div><ErrorLine message={error} />
+  return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">{user.role === 'admin' ? '관리자 대시보드' : '교사 대시보드'}</p><h1>{data?.group.name || '그룹 결과'}</h1><p>학생별 진행 상황과 소그룹 대화 기록을 확인합니다.</p></div><ErrorLine message={error} />
     {data && <div className="results-layout"><section className="panel"><h2>학생별 진행 상황</h2>{data.students.map(student => { const subgroup = data.subgroups.find(s => s.student_ids.includes(student.id)); const position = subgroup?.positions[student.id]; return <div className="student-row" key={student.id}><span><strong>{student.display_name}</strong><small>{subgroup?.name || '소그룹 미배정'}</small></span><em>{position === undefined ? '대기' : stageText(position)}</em></div>; })}{data.students.length === 0 && <p className="empty">등록된 학생이 없습니다.</p>}</section><section className="panel"><h2>수학적 모델링 소그룹</h2>{data.subgroups.map(s => <button className="subgroup-row" key={s.id} onClick={() => openLogs(s.id)}><span><strong>{s.name}</strong><small>{s.student_ids.map(id => data.students.find(u => u.id === id)?.display_name || '학생').join(', ')}</small></span><span>대화 로그 보기</span></button>)}{data.subgroups.length === 0 && <p className="empty">등록된 소그룹이 없습니다.</p>}</section></div>}
   </main>;
 }
@@ -183,7 +286,7 @@ function LogsView({ subgroupId, back }: { subgroupId: string; back: () => void }
   const [data, setData] = useState<{ subgroup: Subgroup; logs: { chat_id: string; messages: Message[] }[] } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { api(`/modeling/${subgroupId}/logs`).then(setData).catch(e => setError(e.message)); }, [subgroupId]);
-  return <main className="page"><button className="back" onClick={back}>← GROUP 결과로</button><div className="page-intro compact"><p className="section-label">대화 기록</p><h1>{data?.subgroup.name || '소그룹'}</h1><p>1·4번 문제는 공동 대화, 2·3번 문제는 학생별 대화입니다.</p></div><ErrorLine message={error} />{data?.logs.length === 0 && <p className="empty">아직 기록된 대화가 없습니다.</p>}{data?.logs.map(log => { const [stage, audience] = log.chat_id.split('_'); return <section className="panel log-panel" key={log.chat_id}><h2>{stageText(Number(stage))} <small>{audience === 'group' ? '공동 대화' : '개인 대화'}</small></h2>{log.messages.map(m => <div className="log-message" key={m.id}><strong>{m.sender_name}</strong><p>{m.text}</p></div>)}</section>; })}</main>;
+  return <main className="page"><button className="back" onClick={back}>← 그룹 결과로</button><div className="page-intro compact"><p className="section-label">대화 기록</p><h1>{data?.subgroup.name || '소그룹'}</h1><p>1·4번 문제는 공동 대화, 2·3번 문제는 학생별 대화입니다.</p></div><ErrorLine message={error} />{data?.logs.length === 0 && <p className="empty">아직 기록된 대화가 없습니다.</p>}{data?.logs.map(log => { const [stage, audience] = log.chat_id.split('_'); return <section className="panel log-panel" key={log.chat_id}><h2>{stageText(Number(stage))} <small>{audience === 'group' ? '공동 대화' : '개인 대화'}</small></h2>{log.messages.map(m => <div className="log-message" key={m.id}><strong>{m.sender_name}</strong><p>{m.text}</p></div>)}</section>; })}</main>;
 }
 
 function ModelingView({ user, back }: { user: User; back: () => void }) {
@@ -239,16 +342,17 @@ export default function App() {
   const [view, setView] = useState<View>('home');
   const [groupId, setGroupId] = useState('');
   const [subgroupId, setSubgroupId] = useState('');
-  const [adminEntry, setAdminEntry] = useState<'student' | 'teacher' | 'sets' | undefined>();
+  const [accountEntry, setAccountEntry] = useState<'student' | 'teacher' | undefined>();
   const [authReady, setAuthReady] = useState(false);
   const [error, setError] = useState('');
 
   const loadHome = useCallback(async () => { const data = await api<Home>('/home'); setHome(data); setUser(data.user); }, []);
-  useEffect(() => onAuthStateChanged(auth, async signedIn => { if (signedIn) { try { await loadHome(); setError(''); } catch (e) { setError((e as Error).message); } } else { setUser(null); setHome(null); setView('home'); } setAuthReady(true); }), [loadHome]);
+  useEffect(() => { if (hasSession()) { loadHome().catch(e => { clearSession(); setError(e.message); }).finally(() => setAuthReady(true)); } else setAuthReady(true); }, [loadHome]);
+  useEffect(() => { const expired = () => { setUser(null); setHome(null); setView('home'); setError('로그인이 만료되었습니다. 다시 로그인하세요.'); }; window.addEventListener('experiment-session-expired', expired); return () => window.removeEventListener('experiment-session-expired', expired); }, []);
   const backHome = () => { loadHome().catch(e => setError(e.message)); setView('home'); };
+  const logout = () => { clearSession(); setUser(null); setHome(null); setView('home'); setError(''); };
 
   if (!authReady) return <div className="boot">실험 플랫폼을 여는 중…</div>;
-  if (!auth.currentUser) return <Login />;
-  if (!user || !home) return <div className="boot"><p>계정을 확인할 수 없습니다.</p><ErrorLine message={error} /><button className="secondary" onClick={() => signOut(auth)}>로그아웃</button></div>;
-  return <><Header user={user} back={backHome} />{view === 'home' && <HomeView home={home} openAdmin={entry => { setAdminEntry(entry); setView('admin'); }} openModeling={() => setView('modeling')} openResults={id => { setGroupId(id); setView('results'); }} />}{view === 'admin' && <AdminView key={adminEntry || 'all'} initialRole={adminEntry} back={backHome} />}{view === 'results' && <ResultsView groupId={groupId} user={user} back={backHome} openLogs={id => { setSubgroupId(id); setView('logs'); }} />}{view === 'logs' && <LogsView subgroupId={subgroupId} back={() => setView('results')} />}{view === 'modeling' && <ModelingView user={user} back={backHome} />}</>;
+  if (!user || !home) return <Login onLogin={loadHome} initialError={error} />;
+  return <><Header user={user} back={backHome} onLogout={logout} />{view === 'home' && <HomeView home={home} openAccounts={entry => { setAccountEntry(entry); setView('accounts'); }} openModelingAdmin={() => setView('modelingAdmin')} openModeling={() => setView('modeling')} openResults={id => { setGroupId(id); setView('results'); }} />}{view === 'accounts' && <AdminView key={`accounts-${accountEntry || 'groups'}`} scope="accounts" initialRole={accountEntry} back={backHome} />}{view === 'modelingAdmin' && <AdminView key="modelingAdmin" scope="modeling" back={backHome} />}{view === 'results' && <ResultsView groupId={groupId} user={user} back={backHome} openLogs={id => { setSubgroupId(id); setView('logs'); }} />}{view === 'logs' && <LogsView subgroupId={subgroupId} back={() => setView('results')} />}{view === 'modeling' && <ModelingView user={user} back={backHome} />}</>;
 }
