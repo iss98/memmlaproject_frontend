@@ -5,7 +5,8 @@ type Role = 'student' | 'teacher' | 'admin';
 type User = { id: string; username: string; display_name: string; role: Role; group_id?: string; group_ids?: string[] };
 type Group = { id: string; name: string; experiment_ids: string[] };
 type Phase = { stem: string; image_url: string };
-type ModelingProblem = { id: string; name: string; phases: Phase[] };
+type CatalogTask = { id: string; name: string; phases: Phase[] };
+type ModelingProblem = CatalogTask & { catalog_task_id?: string | null };
 type StudySet = { id: string; name: string; problem_ids?: string[]; phases?: Phase[] };
 type Subgroup = { id: string; name: string; group_id: string; set_id: string; student_ids: string[]; positions: Record<string, number>; ready: Record<string, boolean> };
 type Message = { id: string; sender_id: string; sender_name: string; text: string; created_at: string };
@@ -114,6 +115,9 @@ function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'acc
   const [bulkStart, setBulkStart] = useState(1);
   const [bulkEnd, setBulkEnd] = useState(6);
   const [bulkGroup, setBulkGroup] = useState('');
+  const [catalog, setCatalog] = useState<CatalogTask[]>([]);
+  const [catalogError, setCatalogError] = useState('');
+  const [problemCatalogTaskId, setProblemCatalogTaskId] = useState('');
   const [problemName, setProblemName] = useState('');
   const [problemPhases, setProblemPhases] = useState<Phase[]>(Array.from({ length: 5 }, () => ({ stem: '', image_url: '' })));
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
@@ -127,6 +131,11 @@ function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'acc
 
   const refresh = useCallback(async () => setRoster(await api('/admin/roster')), []);
   useEffect(() => { refresh().catch(e => setError(e.message)); }, [refresh]);
+  useEffect(() => {
+    if (scope === 'modeling') {
+      api<CatalogTask[]>('/admin/modeling/catalog').then(setCatalog).catch(() => setCatalogError('연구 과제 목록을 불러오지 못했습니다.'));
+    }
+  }, [scope]);
 
   async function act(action: () => Promise<unknown>, success: string) {
     setError(''); setNotice(''); setBusy(true);
@@ -148,16 +157,29 @@ function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'acc
 
   function resetProblemEditor() {
     setEditingProblemId(null);
+    setProblemCatalogTaskId('');
     setProblemName('');
     setProblemPhases(Array.from({ length: 5 }, () => ({ stem: '', image_url: '' })));
   }
 
   function editProblem(problem: ModelingProblem) {
     setEditingProblemId(problem.id);
+    setProblemCatalogTaskId(problem.catalog_task_id || '');
     setProblemName(problem.name);
     setProblemPhases(problem.phases.map(phase => ({ ...phase })));
     setError(''); setNotice('');
     document.querySelector('.problem-editor')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  const selectedCatalogTask = catalog.find(task => task.id === problemCatalogTaskId);
+
+  function fillProblemFromCatalog() {
+    if (!selectedCatalogTask || editingProblemId) return;
+    setProblemName(selectedCatalogTask.name);
+    setProblemPhases(current => selectedCatalogTask.phases.map((phase, index) => ({
+      ...phase,
+      image_url: current[index]?.image_url || phase.image_url,
+    })));
   }
 
   async function saveProblem() {
@@ -166,7 +188,7 @@ function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'acc
       !window.confirm('이 문제를 사용하는 실험 세트에도 수정 내용이 바로 반영됩니다. 저장할까요?')) return;
     setError(''); setNotice(''); setBusy(true);
     try {
-      const body = { name: problemName.trim(), phases: problemPhases };
+      const body = { name: problemName.trim(), phases: problemPhases, catalog_task_id: problemCatalogTaskId || null };
       if (editingProblemId) await api(`/admin/modeling/problems/${editingProblemId}`, { method: 'PUT', body: JSON.stringify(body) });
       else await post('/admin/modeling/problems', body);
       await refresh();
@@ -260,7 +282,15 @@ function AdminView({ back, scope, initialRole }: { back: () => void; scope: 'acc
             <button className="primary" disabled={busy || !bulkValid || !bulkGroup}>{busy ? '처리 중…' : '학생 계정 만들기'}</button>
           </form>
         </section></div><section className="panel list-panel"><h2>등록된 계정</h2>{roster.users.map(u => <div className="list-row" key={u.id}><strong>{u.display_name} <small>({u.username})</small></strong><small>{u.role === 'admin' ? '관리자' : u.role === 'teacher' ? '교사' : '학생'} · {roster.groups.filter(g => g.id === u.group_id || u.group_ids?.includes(g.id)).map(g => g.name).join(', ')}</small></div>)}</section></>}
-      {tab === 'problems' && <><section className="panel problem-editor"><h2>{editingProblemId ? '모델링 문제 수정' : '모델링 문제 만들기'}</h2><p className="muted">문제 하나에 5단계의 글과 사진을 입력합니다.</p><label>문제 이름<input required value={problemName} onChange={e => setProblemName(e.target.value)} placeholder="예: 모델링 문제 A" /></label>
+      {tab === 'problems' && <><section className="panel problem-editor"><h2>{editingProblemId ? '모델링 문제 수정' : '모델링 문제 만들기'}</h2><p className="muted">문제 하나에 5단계의 글과 사진을 입력합니다.</p>
+        <label>연결할 연구 과제<select value={problemCatalogTaskId} disabled={busy} onChange={e => setProblemCatalogTaskId(e.target.value)}>
+          <option value="">선택 안 함</option>
+          {problemCatalogTaskId && !selectedCatalogTask && <option value={problemCatalogTaskId}>{problemCatalogTaskId}</option>}
+          {catalog.map(task => <option value={task.id} key={task.id}>{task.name}</option>)}
+        </select></label>
+        <ErrorLine message={catalogError} />
+        {!editingProblemId && selectedCatalogTask && <button className="text-button list-action" type="button" onClick={fillProblemFromCatalog} disabled={busy}>과제 이름과 문제 글 불러오기</button>}
+        <label>문제 이름<input required value={problemName} onChange={e => setProblemName(e.target.value)} placeholder="예: 모델링 문제 A" /></label>
         {problemPhases.map((phase, index) => <div className="phase-editor" key={index}><h3>{index + 1}단계</h3><label>문제 글<textarea rows={4} value={phase.stem} onChange={e => setProblemPhases(current => current.map((item, i) => i === index ? { ...item, stem: e.target.value } : item))} /></label><label>문제 사진<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e => e.target.files?.[0] && upload(index, e.target.files[0])} /></label>{phase.image_url && <><ProtectedImage className="image-preview" assetId={phase.image_url} alt={`${index + 1}단계 문제 자료`} /><button className="text-button remove-image" type="button" onClick={() => setProblemPhases(current => current.map((item, i) => i === index ? { ...item, image_url: '' } : item))}>사진 제거</button></>}</div>)}
         <div className="editor-actions"><button className="primary" disabled={busy || !problemName.trim() || problemPhases.some(phase => !phase.stem.trim())} onClick={saveProblem}>{busy ? '저장 중…' : editingProblemId ? '문제 수정 저장' : '문제 저장'}</button>{editingProblemId && <button className="secondary" disabled={busy} onClick={resetProblemEditor}>취소</button>}</div></section><section className="panel list-panel"><h2>저장된 모델링 문제</h2>{roster.modeling_problems.map(problem => <div className="list-row" key={problem.id}><strong>{problem.name}</strong><small>5단계</small><button className="text-button list-action" onClick={() => editProblem(problem)}>수정</button></div>)}{roster.modeling_problems.length === 0 && <p className="empty">모델링 문제를 먼저 만들어 주세요.</p>}</section></>}
       {tab === 'sets' && <><section className="panel set-editor"><h2>{editingSetId ? '실험 세트 수정' : '실험 세트 만들기'}</h2><p className="muted">저장된 모델링 문제 4개를 순서대로 선택합니다.</p><label>세트 이름<input required value={setName} onChange={e => setSetName(e.target.value)} placeholder="예: 모델링 1차 실험" /></label>
@@ -294,28 +324,30 @@ function ModelingView({ user, back }: { user: User; back: () => void }) {
   const [state, setState] = useState<ModelingState | null>(null);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const busy = sending || advancing;
 
   useEffect(() => { api<Subgroup | null>('/modeling/my').then(setSubgroup).catch(e => setError(e.message)).finally(() => setLoading(false)); }, []);
   const refresh = useCallback(async () => { if (!subgroup) return; const next = await api<ModelingState>(`/modeling/${subgroup.id}/state`); setState(previous => { if (previous?.stage !== next.stage) setWaiting(false); return next; }); }, [subgroup]);
   useEffect(() => { if (!subgroup) return; refresh().catch(e => setError(e.message)); const timer = window.setInterval(() => refresh().catch(e => setError(e.message)), 2000); return () => window.clearInterval(timer); }, [subgroup, refresh]);
 
   async function send(event: FormEvent) {
-    event.preventDefault(); if (!state || !text.trim() || state.ready || waiting) return;
-    setBusy(true); setError('');
+    event.preventDefault(); if (!state || !text.trim() || state.ready || waiting || busy) return;
+    setSending(true); setError('');
     try { await post(`/modeling/${subgroup!.id}/messages`, { stage: state.stage, text: text.trim() }); setText(''); await refresh(); }
     catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally { setSending(false); }
   }
 
   async function ready() {
-    if (!state || !window.confirm('다음 단계로 넘어가겠습니까? 넘어간 뒤에는 이 단계에서 채팅할 수 없습니다.')) return;
-    setWaiting(true); setBusy(true); setError('');
+    if (!state || busy || !window.confirm('다음 단계로 넘어가겠습니까? 넘어간 뒤에는 이 단계에서 채팅할 수 없습니다.')) return;
+    setWaiting(true); setAdvancing(true); setError('');
     try { await post(`/modeling/${subgroup!.id}/ready`, { stage: state.stage }); window.setTimeout(() => refresh().catch(e => setError(e.message)), 900); }
     catch (e) { setWaiting(false); setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally { setAdvancing(false); }
   }
 
   if (loading) return <main className="page"><p>실험을 불러오는 중…</p></main>;
@@ -329,7 +361,8 @@ function ModelingView({ user, back }: { user: User; back: () => void }) {
   return <main className="modeling-page"><div className="modeling-top"><button className="back" onClick={back}>← 실험 선택</button><div><strong>수학적 모델링</strong><span>{state.study_set.name} · {subgroup.name}</span></div><span className="stage-label">{stageText(state.stage)}</span></div>
     <div className="progress" aria-label="실험 진행 상황">{[0, 1, 2, 3].map(q => <div className={Math.floor(state.stage / 5) === q ? 'current' : Math.floor(state.stage / 5) > q ? 'done' : ''} key={q}><span>{q + 1}번 문제</span><small>{Math.floor(state.stage / 5) === q ? `${state.stage % 5 + 1}/5 단계` : Math.floor(state.stage / 5) > q ? '완료' : '대기'}</small></div>)}</div>
     <div className="workbench"><section className="problem-pane"><div className="pane-heading"><span>문제</span><strong>{stageText(state.stage)}</strong></div><div className="problem-body"><p className="conversation-type">{shared ? '소그룹 공동 활동' : '개인 활동'}</p><h1>{Math.floor(state.stage / 5) + 1}번 문제</h1><div className="stem">{phase?.stem || '관리자가 이 단계의 문제를 입력하지 않았습니다.'}</div>{phase?.image_url && <ProtectedImage assetId={phase.image_url} alt={`${stageText(state.stage)} 문제 자료`} />}</div></section>
-      <section className="chat-pane"><div className="pane-heading"><span>대화</span><strong>{shared ? '소그룹 3명' : '참여자 3명'}</strong></div><div className="messages" aria-live="polite">{state.messages.length === 0 && <p className="chat-empty">문제를 읽고 첫 생각을 나눠보세요.</p>}{state.messages.map(message => <div className={`message ${message.sender_id === user.id ? 'mine' : ''}`} key={message.id}><span>{message.sender_id === user.id ? '나' : message.sender_name}</span><p>{message.text}</p></div>)}</div>
+      <section className="chat-pane"><div className="pane-heading"><span>대화</span><strong>{shared ? '소그룹 3명' : 'AI 동료 2명'}</strong></div><div className="messages" aria-live="polite">{state.messages.length === 0 && <p className="chat-empty">문제를 읽고 첫 생각을 나눠보세요.</p>}{state.messages.map(message => <div className={`message ${message.sender_id === user.id ? 'mine' : ''}`} key={message.id}><span>{message.sender_id === user.id ? '나' : message.sender_name}</span><p>{message.text}</p></div>)}</div>
+        {!shared && <div role="status">{sending && <div className="waiting"><span className="waiting-pulse" aria-hidden="true" />AI 동료가 답변을 준비하고 있습니다.</div>}</div>}
         {locked ? <div className="waiting" role="status"><span className="waiting-pulse" />다른 학생의 동의를 기다리는 중입니다.</div> : <form className="chat-form" onSubmit={send}><input aria-label="대화 입력" placeholder="생각을 입력하세요" value={text} onChange={e => setText(e.target.value)} disabled={busy} /><button disabled={busy || !text.trim()}>보내기</button></form>}
         <div className="chat-actions"><ErrorLine message={error} /><button className="primary" onClick={ready} disabled={locked || busy}>다음 단계로 넘어가기</button></div>
       </section></div>
