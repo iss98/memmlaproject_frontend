@@ -47,4 +47,6 @@
 @media(max-width:1000px){.geometry-grid,.geometry-solve-grid{grid-template-columns:1fr}.geometry-sidebar{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}}
 .geometry-error-box{position:absolute;border:3px solid #e13737;background:rgba(238,51,51,.09);pointer-events:none;z-index:2;border-radius:5px;min-width:18px;min-height:18px}.geometry-help-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.geometry-help-options button{text-align:left;margin-top:0!important;font-size:.86rem}.geometry-transcript{display:block;margin:5px 0 0 13px;color:#627e8d}
 .geometry-editor-actions{display:flex;gap:9px;flex-wrap:wrap}.geometry-problem-row .text-button{align-self:flex-start;padding:4px 0}.geometry-catalog-list{margin-top:26px;border-top:1px solid #e1eaef}.geometry-page fieldset .hint{margin:0}
+.geometry-catalog-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:1000px){.geometry-catalog-grid{grid-template-columns:1fr}}
 @media(max-width:620px){.geometry-paper{padding:5px}.geometry-sheet,.geometry-sheet-content{min-height:650px}.geometry-sheet-content{padding:20px}.geometry-solve-head{align-items:flex-start;flex-direction:column}.geometry-tools{margin-bottom:12px}}
