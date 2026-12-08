@@ -102,7 +102,7 @@ function HomeView({ home, openAccounts, openModelingAdmin, openModeling, openAff
     <div className="page-intro"><p className="section-label">실험 선택</p><h1>{user.role === 'admin' ? '실험 준비하기' : `${user.display_name}님, 오늘의 실험을 시작하세요.`}</h1><p>참여할 실험을 선택하면 해당 활동으로 이동합니다.</p></div>
     {user.role === 'admin' && <div className="admin-strip"><div><strong>그룹·계정 관리</strong><p>그룹을 만들고 학생·교사 계정을 연결합니다.</p></div><div className="admin-strip-actions"><button className="secondary" onClick={() => openAccounts('student')}>학생 계정 만들기</button><button className="secondary" onClick={() => openAccounts('teacher')}>교사 계정 만들기</button><button className="text-button" onClick={() => openAccounts()}>그룹·계정 관리</button></div></div>}
     <section className="experiments" aria-label="실험 목록">{experiments.map(experiment => {
-      const available = experiment.active && (experiment.id === 'affective' || user.role === 'admin' || home.experiment_ids.includes(experiment.id));
+      const available = experiment.active && (experiment.id === 'affective' || user.role === 'admin' || (experiment.id === 'geometry' && user.role === 'teacher') || home.experiment_ids.includes(experiment.id));
       return <article className={`experiment-card ${!available ? 'disabled' : ''}`} key={experiment.id}>
         <div className="experiment-mark">{experiment.id === 'modeling' ? 'ƒ(x)' : experiment.id === 'affective' ? '◉' : experiment.id === 'mccba' ? 'M' : '△'}</div>
         <div><h2>{user.role === 'student' && experiment.id === 'mccba' ? '문제풀이대화' : experiment.name}</h2><p>{experiment.description}</p></div>
