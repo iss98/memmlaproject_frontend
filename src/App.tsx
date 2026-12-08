@@ -30,6 +30,7 @@ function stageText(stage: number) {
 }
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, 'ko', { numeric: true });
+const byStudentName = (a: User, b: User) => a.display_name.localeCompare(b.display_name, 'ko', { numeric: true }) || a.id.localeCompare(b.id);
 const formatTime = (value?: string) => value ? new Date(value).toLocaleString('ko-KR') : '기록 없음';
 
 function ErrorLine({ message }: { message: string }) {
@@ -138,7 +139,7 @@ function AdminView({ back, scope, initialRole, isAdmin = true }: { back: () => v
 
   const refresh = useCallback(async () => {
     const data = await api<Roster>(scope === 'modeling' && !isAdmin ? '/modeling/editor' : '/admin/roster');
-    setRoster({ ...data, groups: data.groups.sort(byName), users: data.users.sort((a, b) => a.display_name.localeCompare(b.display_name, 'ko', { numeric: true })),
+    setRoster({ ...data, groups: data.groups.sort(byName), users: data.users.sort(byStudentName),
       modeling_problems: data.modeling_problems.sort(byName), modeling_sets: data.modeling_sets.sort(byName), subgroups: data.subgroups.sort(byName) });
   }, [scope, isAdmin]);
   useEffect(() => { refresh().catch(e => setError(e.message)); }, [refresh]);
@@ -269,7 +270,7 @@ function AdminView({ back, scope, initialRole, isAdmin = true }: { back: () => v
   }
 
   const groupStudents = roster?.users.filter(u => u.role === 'student' && u.group_id === subgroupGroup)
-    .sort((a, b) => a.username.localeCompare(b.username, 'en', { numeric: true, sensitivity: 'base' })) || [];
+    .sort(byStudentName) || [];
   const tabs = scope === 'accounts' ? [['groups', '그룹'], ['users', '계정']] as const : isAdmin ? [['problems', '모델링 문제'], ['sets', '실험 세트'], ['subgroups', '소그룹']] as const : [['problems', '모델링 문제'], ['sets', '실험 세트']] as const;
   return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">{isAdmin ? '관리자' : '교사'}</p><h1>{scope === 'accounts' ? '그룹·계정 관리' : '수학적 모델링 관리'}</h1><p>{scope === 'accounts' ? '그룹을 만들고 학생·교사 계정을 연결합니다.' : isAdmin ? '실험 세트를 만들고 소그룹을 배정합니다.' : '모델링 문제와 실험 세트를 관리합니다.'}</p></div>
     <nav className="tabs" aria-label="관리 항목">{tabs.map(([key, title]) => <button className={tab === key ? 'active' : ''} key={key} onClick={() => { setTab(key); setError(''); setNotice(''); }}>{title}</button>)}</nav>
@@ -321,7 +322,7 @@ function ResultsView({ groupId, user, back, openLogs }: { groupId: string; user:
   const [selectedProblems, setSelectedProblems] = useState<number[]>([1, 2, 3, 4]);
   const [downloading, setDownloading] = useState(false);
   useEffect(() => { api<{ group: Group; students: User[]; subgroups: Subgroup[] }>(`/groups/${groupId}/results`).then(result => {
-    result.students.sort((a, b) => a.display_name.localeCompare(b.display_name, 'ko', { numeric: true }));
+    result.students.sort(byStudentName);
     result.subgroups.sort(byName); setData(result); setSelectedSubgroups(result.subgroups.map(s => s.id));
   }).catch(e => setError(e.message)); }, [groupId]);
   async function download() {
@@ -336,7 +337,7 @@ function ResultsView({ groupId, user, back, openLogs }: { groupId: string; user:
     finally { setDownloading(false); }
   }
   return <main className="page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">{user.role === 'admin' ? '관리자 대시보드' : '교사 대시보드'}</p><h1>{data?.group.name || '그룹 결과'}</h1><p>학생별 진행 상황과 소그룹 대화 기록을 확인합니다.</p></div><ErrorLine message={error} />
-    {data && <><div className="results-layout"><section className="panel"><h2>학생별 진행 상황</h2>{data.students.flatMap(student => { const matches = data.subgroups.filter(s => s.student_ids.includes(student.id)); return matches.length ? matches.map(subgroup => <div className="student-row" key={`${student.id}-${subgroup.id}`}><span><strong>{student.display_name}</strong><small>{subgroup.name} · {subgroup.experiment_code || subgroup.id.slice(0, 8)}</small></span><em>{stageText(subgroup.positions[student.id])}</em></div>) : [<div className="student-row" key={student.id}><span><strong>{student.display_name}</strong><small>소그룹 미배정</small></span><em>대기</em></div>]; })}{data.students.length === 0 && <p className="empty">등록된 학생이 없습니다.</p>}</section><section className="panel"><h2>수학적 모델링 소그룹</h2>{data.subgroups.map(s => <button className="subgroup-row" key={s.id} onClick={() => openLogs(s.id)}><span><strong>{s.name}</strong><small>실험 코드 {s.experiment_code || s.id.slice(0, 8)} · {s.student_ids.map(id => data.students.find(u => u.id === id)?.display_name || '학생').join(', ')}</small></span><span>대화 로그 보기</span></button>)}{data.subgroups.length === 0 && <p className="empty">등록된 소그룹이 없습니다.</p>}</section></div>
+    {data && <><div className="results-layout"><section className="panel"><h2>학생별 진행 상황</h2>{data.students.flatMap(student => { const matches = data.subgroups.filter(s => s.student_ids.includes(student.id)); return matches.length ? matches.map(subgroup => <div className="student-row" key={`${student.id}-${subgroup.id}`}><span><strong>{student.display_name}</strong><small>{subgroup.name} · {subgroup.experiment_code || subgroup.id.slice(0, 8)}</small></span><em>{stageText(subgroup.positions[student.id])}</em></div>) : [<div className="student-row" key={student.id}><span><strong>{student.display_name}</strong><small>소그룹 미배정</small></span><em>대기</em></div>]; })}{data.students.length === 0 && <p className="empty">등록된 학생이 없습니다.</p>}</section><section className="panel"><h2>수학적 모델링 소그룹</h2>{data.subgroups.map(s => <button className="subgroup-row" key={s.id} onClick={() => openLogs(s.id)}><span><strong>{s.name}</strong><small>실험 코드 {s.experiment_code || s.id.slice(0, 8)} · {s.student_ids.map(id => data.students.find(u => u.id === id)?.display_name || '학생').sort((a, b) => a.localeCompare(b, 'ko', { numeric: true })).join(', ')}</small></span><span>대화 로그 보기</span></button>)}{data.subgroups.length === 0 && <p className="empty">등록된 소그룹이 없습니다.</p>}</section></div>
       <section className="panel export-panel"><h2>데이터 다운로드</h2><p className="muted">소그룹과 문제를 여러 개 선택하면 조합마다 Excel 시트를 만듭니다. 대화 시각과 단계별 선호도를 포함합니다.</p><div className="export-choices"><fieldset><legend>소그룹</legend>{data.subgroups.map(s => <label className="check" key={s.id}><input type="checkbox" checked={selectedSubgroups.includes(s.id)} onChange={() => setSelectedSubgroups(current => current.includes(s.id) ? current.filter(id => id !== s.id) : [...current, s.id])} />{s.name} ({s.experiment_code || s.id.slice(0, 8)})</label>)}</fieldset><fieldset><legend>문제</legend>{[1, 2, 3, 4].map(number => <label className="check" key={number}><input type="checkbox" checked={selectedProblems.includes(number)} onChange={() => setSelectedProblems(current => current.includes(number) ? current.filter(n => n !== number) : [...current, number])} />{number}번 문제</label>)}</fieldset></div><button className="primary" disabled={downloading || !selectedSubgroups.length || !selectedProblems.length} onClick={download}>{downloading ? '파일 만드는 중…' : 'Excel 다운로드'}</button></section></>}
   </main>;
 }
@@ -347,9 +348,11 @@ function LogsView({ subgroupId, back }: { subgroupId: string; back: () => void }
   const [problem, setProblem] = useState(1);
   const [student, setStudent] = useState('group');
   useEffect(() => { api(`/modeling/${subgroupId}/logs`).then(setData).catch(e => setError(e.message)); }, [subgroupId]);
+  const orderedStudentIds = [...(data?.subgroup.student_ids || [])].sort((a, b) =>
+    (data?.students[a] || a).localeCompare(data?.students[b] || b, 'ko', { numeric: true }) || a.localeCompare(b));
   const visible = data?.logs.filter(log => Math.floor(log.stage / 5) + 1 === problem && log.audience === student) || [];
   return <main className="page"><button className="back" onClick={back}>← 그룹 결과로</button><div className="page-intro compact"><p className="section-label">대화 기록</p><h1>{data?.subgroup.name || '소그룹'}</h1><p>문제와 학생을 고르면 해당 단계의 대화가 순서대로 표시됩니다.</p></div><ErrorLine message={error} />
-    <div className="log-filters"><label>문제<select value={problem} onChange={e => { const number = Number(e.target.value); setProblem(number); setStudent(number === 1 || number === 4 ? 'group' : data?.subgroup.student_ids[0] || ''); }}>{[1, 2, 3, 4].map(n => <option value={n} key={n}>{n}번 문제</option>)}</select></label><label>학생 / 대화<select value={student} onChange={e => setStudent(e.target.value)}>{problem === 1 || problem === 4 ? <option value="group">공동 대화</option> : data?.subgroup.student_ids.map((id, index) => <option value={id} key={id}>{data.students[id] || `${index + 1}번 학생`}</option>)}</select></label></div>
+    <div className="log-filters"><label>문제<select value={problem} onChange={e => { const number = Number(e.target.value); setProblem(number); setStudent(number === 1 || number === 4 ? 'group' : orderedStudentIds[0] || ''); }}>{[1, 2, 3, 4].map(n => <option value={n} key={n}>{n}번 문제</option>)}</select></label><label>학생 / 대화<select value={student} onChange={e => setStudent(e.target.value)}>{problem === 1 || problem === 4 ? <option value="group">공동 대화</option> : orderedStudentIds.map((id, index) => <option value={id} key={id}>{data?.students[id] || `${index + 1}번 학생`}</option>)}</select></label></div>
     {visible.length === 0 && <p className="empty">선택한 문제의 대화가 없습니다.</p>}{visible.map(log => <section className="panel log-panel" key={log.chat_id}><h2>{stageText(log.stage)}</h2>{log.messages.map(m => <div className="log-message" key={m.id}><div className="log-meta"><strong>{m.sender_name}</strong><time>{formatTime(m.created_at)}</time></div><p><MathText value={m.text} /></p></div>)}{log.preferences.length > 0 && <div className="preference-summary">도움이 된 참여자: {log.preferences.map(p => p.alias).join(', ')}</div>}</section>)}</main>;
 }
 

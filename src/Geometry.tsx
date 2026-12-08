@@ -18,6 +18,8 @@ type Help = { id: string; kind: string; message: string; provided_at: string; st
 type EditorData = { groups: Group[]; problems: Problem[]; sets: StudySet[]; attributes: CatalogItem[]; misconceptions: CatalogItem[] };
 type Attempt = { id: string; student_id: string; set_id: string; problem_id: string; answer?: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: number; help_kind?: string; help_received_at?: string; last_activity_at?: string; help_count?: number };
 type ScaffoldAllocation = { set_id: string; student_id: string; problem_id: string; kind: string };
+type InkChunk = { id: string; stroke_ids: string[]; bbox: [number, number, number, number]; started_at: string; ended_at: string; gap_ms: number | null; box_distance: number | null };
+type GeometryDetail = { attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[]; chunks: InkChunk[]; chunk_rules: { idle_ms: number; box_gap: number } };
 const scaffoldLabel: Record<string, string> = { fixed: '정해진 도움 문구', hint: '손글씨 기반 힌트', box: '오류 위치 표시', error: '오류 짧게 지적' };
 
 const blankProblem = (): ProblemDraft => ({ stem: '', solution: '', answer: '', scaffolding: '', cognitive_attribute_ids: [], misconception_ids: [], difficulty: '', image_url: '' });
@@ -172,7 +174,7 @@ function distance(point: Point, a: Point, b: Point, width: number, height: numbe
   return Math.hypot(px - ax - factor * dx, py - ay - factor * dy);
 }
 
-function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled = false, boxes = [] }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: Brush | 'eraser'; inkStyle?: InkStyle; onEvent?: (event: InkEvent) => void; disabled?: boolean; boxes?: { id: string; bbox: number[] }[] }) {
+function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled = false, boxes = [], chunks = [], selectedChunkId }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: Brush | 'eraser'; inkStyle?: InkStyle; onEvent?: (event: InkEvent) => void; disabled?: boolean; boxes?: { id: string; bbox: number[] }[]; chunks?: InkChunk[]; selectedChunkId?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const drawing = useRef<{ points: Point[]; style: InkStyle } | null>(null);
@@ -229,7 +231,7 @@ function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled 
     const sampled = points.filter((_, index) => index % step === 0 || index === points.length - 1);
     onEvent({ id: crypto.randomUUID(), type: 'stroke', area: 'worksheet', points: sampled, ...style, started_at: new Date(points[0].t).toISOString(), ended_at: new Date().toISOString() });
   }
-  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><div className="geometry-stem"><MathText value={problem.stem} /></div>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: 'crosshair' }} />{boxes.map(box => <div className="geometry-error-box" key={box.id} aria-label="오류가 의심되는 손글씨 영역" style={{ left: `${Math.max(0, box.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, box.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (box.bbox[2] - box.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (box.bbox[3] - box.bbox[1]) * 100 + 2)}%` }} />)}</div>;
+  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><div className="geometry-stem"><MathText value={problem.stem} /></div>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: 'crosshair' }} />{chunks.map((chunk, index) => <div className={`geometry-chunk-box ${selectedChunkId === chunk.id ? 'selected' : ''}`} key={chunk.id} style={{ left: `${Math.max(0, chunk.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, chunk.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (chunk.bbox[2] - chunk.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (chunk.bbox[3] - chunk.bbox[1]) * 100 + 2)}%` }}><span>{index + 1}</span></div>)}{boxes.map(box => <div className="geometry-error-box" key={box.id} aria-label="오류가 의심되는 손글씨 영역" style={{ left: `${Math.max(0, box.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, box.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (box.bbox[2] - box.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (box.bbox[3] - box.bbox[1]) * 100 + 2)}%` }} />)}</div>;
 }
 
 export function GeometrySelect({ back, open }: { back: () => void; open: (id: string) => void }) {
@@ -328,12 +330,82 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
 
 export function GeometryResults({ groupId, back }: { groupId: string; back: () => void }) {
   const [data, setData] = useState<{ students: { id: string; display_name: string }[]; sets: StudySet[]; attempts: Attempt[]; allocations: ScaffoldAllocation[] } | null>(null);
-  const [detail, setDetail] = useState<{ attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[] } | null>(null);
-  const [error, setError] = useState(''); const [replay, setReplay] = useState(0);
-  useEffect(() => { api<typeof data>(`/geometry/groups/${groupId}/results`).then(setData).catch(e => setError(errorText(e))); }, [groupId]);
-  async function show(id: string) { setError(''); try { const item = await api<{ attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[] }>(`/geometry/groups/${groupId}/attempts/${id}`); setDetail(item); setReplay(item.events.length); } catch (e) { setError(errorText(e)); } }
-  return <main className="page geometry-page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>학생 풀이 현황</h1><p>학생별 활동 시각과 도움 기록을 확인합니다.</p></div>{error && <p className="error">{error}</p>}
-    <div className="geometry-grid"><section className="panel"><h2>배정 및 진행</h2>{data?.sets.map(studySet => <div key={studySet.id} className="geometry-result-set"><h3>{studySet.name} <small>{studySet.kind === 'formative' ? '형성평가' : '총괄평가'}</small></h3>{data.students.map(student => <div key={student.id}><strong>{student.display_name}</strong>{studySet.problem_ids.map((problemId, number) => { const attempt = data.attempts.find(item => item.set_id === studySet.id && item.student_id === student.id && item.problem_id === problemId); const assigned = data.allocations.find(item => item.set_id === studySet.id && item.student_id === student.id && item.problem_id === problemId)?.kind; return <button className="geometry-attempt" key={problemId} disabled={!attempt} onClick={() => attempt && void show(attempt.id)}>{number + 1}번 · {studySet.kind === 'formative' ? `${assigned ? `배정: ${scaffoldLabel[assigned]}` : '배정 없음'} · ${attempt?.help_kind ? `수령: ${scaffoldLabel[attempt.help_kind] || attempt.help_kind}` : '미수령'}` : '총괄평가'} · {attempt?.submitted_at ? '제출 완료' : '미제출'}{studySet.kind === 'formative' && attempt?.submitted_at ? ` · 도움 정도 ${attempt.helpfulness_rating ? `${attempt.helpfulness_rating}점` : '미응답'}` : ''}</button>; })}</div>)}</div>)}{data?.sets.length === 0 && <p className="empty">이 그룹에 배정된 세트가 없습니다.</p>}</section>
-      <section className="panel"><h2>상세 기록</h2>{detail ? <><p>정답: {detail.attempt.answer || '미입력'} · 저장: {time(detail.attempt.answer_saved_at)}</p><p>획 {detail.events.filter(item => item.type === 'stroke').length}개 · 지움 {detail.events.filter(item => item.type === 'erase').length}회</p><label>시간순 재생 · {replay} / {detail.events.length}개 이벤트<input type="range" min="0" max={detail.events.length} value={replay} onChange={e => setReplay(Number(e.target.value))} /></label><div className="geometry-replay"><Worksheet problem={detail.problem} events={detail.events.slice(0, replay)} disabled /></div><h3>도움 이력</h3>{detail.helps.map(item => <div className="geometry-log" key={item.id}><strong>{time(item.provided_at)}</strong> · <MathText value={item.message} />{item.transcriptions?.map(chunk => <small className="geometry-transcript" key={chunk.chunk_id}>청크 {chunk.chunk_id.slice(0, 8)}: {chunk.text || '읽지 못함'}{chunk.uncertain ? ' (불확실)' : ''}</small>)}</div>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}<h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.type === 'stroke' ? `획 (기록 좌표 ${item.points.length}개)` : '지우기'}</p>)}</div></> : <p className="empty">왼쪽에서 학생의 문제 기록을 선택하세요.</p>}</section></div>
+  const [selectedSetId, setSelectedSetId] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [detail, setDetail] = useState<GeometryDetail | null>(null);
+  const [error, setError] = useState('');
+  const [replay, setReplay] = useState(0);
+  const [showChunks, setShowChunks] = useState(false);
+  const [selectedChunkId, setSelectedChunkId] = useState('');
+  const detailRequest = useRef(0);
+
+  useEffect(() => {
+    api<NonNullable<typeof data>>(`/geometry/groups/${groupId}/results`).then(result => {
+      const students = [...result.students].sort((a, b) =>
+        a.display_name.localeCompare(b.display_name, 'ko', { numeric: true }) || a.id.localeCompare(b.id));
+      setData({ ...result, students });
+      setSelectedSetId(result.sets[0]?.id || '');
+      setSelectedStudentId(students[0]?.id || '');
+      setDetail(null);
+    }).catch(e => setError(errorText(e)));
+  }, [groupId]);
+
+  const selectedSet = data?.sets.find(item => item.id === selectedSetId);
+  const selectedStudent = data?.students.find(item => item.id === selectedStudentId);
+  function changeSelection(setId: string, studentId: string) {
+    detailRequest.current += 1;
+    setSelectedSetId(setId); setSelectedStudentId(studentId);
+    setDetail(null); setShowChunks(false); setSelectedChunkId(''); setError('');
+  }
+  async function show(attemptId: string) {
+    const request = ++detailRequest.current;
+    setError(''); setDetail(null);
+    try {
+      const item = await api<GeometryDetail>(`/geometry/groups/${groupId}/attempts/${attemptId}`);
+      if (request !== detailRequest.current) return;
+      setDetail(item); setReplay(item.events.length); setShowChunks(false); setSelectedChunkId('');
+    } catch (e) { if (request === detailRequest.current) setError(errorText(e)); }
+  }
+
+  return <main className="page geometry-page">
+    <button className="back" onClick={back}>← 실험 선택으로</button>
+    <div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>학생 풀이 현황</h1><p>평가와 학생을 선택해 문제별 풀이와 청크를 확인합니다.</p></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="geometry-result-filters">
+      <label>평가<select value={selectedSetId} onChange={e => changeSelection(e.target.value, selectedStudentId)}><option value="">평가 선택</option>{data?.sets.map(item => <option key={item.id} value={item.id}>{item.name} · {item.kind === 'formative' ? '형성평가' : '총괄평가'}</option>)}</select></label>
+      <label>학생<select value={selectedStudentId} onChange={e => changeSelection(selectedSetId, e.target.value)}><option value="">학생 선택</option>{data?.students.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
+    </div>
+    <div className="geometry-grid">
+      <section className="panel"><h2>문제별 진행</h2>
+        {selectedSet && selectedStudent ? <><p className="hint">{selectedSet.name} · {selectedStudent.display_name} · {selectedSet.problem_ids.length}문제</p>{selectedSet.problem_ids.map((problemId, number) => {
+          const attempt = data?.attempts.find(item => item.set_id === selectedSetId && item.student_id === selectedStudentId && item.problem_id === problemId);
+          const assigned = data?.allocations.find(item => item.set_id === selectedSetId && item.student_id === selectedStudentId && item.problem_id === problemId)?.kind;
+          return <button className={`geometry-attempt ${attempt && detail?.attempt.id === attempt.id ? 'selected' : ''}`} key={problemId} disabled={!attempt} onClick={() => attempt && void show(attempt.id)}>
+            <strong>{number + 1}번 문제</strong><span>{attempt?.submitted_at ? '제출 완료' : attempt ? '풀이 중' : '시작 전'}</span>
+            {selectedSet.kind === 'formative' && <small>배정: {assigned ? scaffoldLabel[assigned] : '없음'} · 수령: {attempt?.help_kind ? scaffoldLabel[attempt.help_kind] || attempt.help_kind : '아직 없음'}{attempt?.submitted_at ? ` · 도움 정도 ${attempt.helpfulness_rating ? `${attempt.helpfulness_rating}점` : '미응답'}` : ''}</small>}
+          </button>;
+        })}</> : <p className="empty">평가와 학생을 선택하세요.</p>}
+      </section>
+      <section className="panel"><h2>풀이 상세</h2>{detail ? <>
+        <p>정답: {detail.attempt.answer || '미입력'} · 저장: {time(detail.attempt.answer_saved_at)}</p>
+        <p>획 {detail.events.filter(item => item.type === 'stroke').length}개 · 지움 {detail.events.filter(item => item.type === 'erase').length}회</p>
+        <label>시간순 재생 · {replay} / {detail.events.length}개 이벤트<input type="range" min="0" max={detail.events.length} value={replay} onChange={e => setReplay(Number(e.target.value))} /></label>
+        <div className="geometry-chunk-actions"><button type="button" className="secondary" onClick={() => { setShowChunks(current => !current); setReplay(detail.events.length); }}>{showChunks ? '청크 박스 숨기기' : '청크 박스 보기'}</button><small>최종 남은 펜 획 기준 · {detail.chunks.length}개 청크</small></div>
+        <div className="geometry-replay"><Worksheet problem={detail.problem} events={detail.events.slice(0, replay)} chunks={showChunks && replay === detail.events.length ? detail.chunks : []} selectedChunkId={selectedChunkId} disabled /></div>
+        <h3>청크 분리 결과</h3>
+        <p className="hint">펜 획 사이에 {detail.chunk_rules.idle_ms / 1000}초 이상 쉬고, 다음 획의 박스가 직전 획에서 정규화 거리 {detail.chunk_rules.box_gap}보다 멀면 새 청크입니다. 지운 획과 형광펜은 제외합니다. 박스는 전체 재생에서 표시됩니다.</p>
+        <div className="geometry-chunk-list">{detail.chunks.map((chunk, number) => {
+          const transcript = detail.helps.flatMap(item => item.transcriptions || []).find(item => item.chunk_id === chunk.id);
+          return <button type="button" className={selectedChunkId === chunk.id ? 'selected' : ''} key={chunk.id} onClick={() => { setSelectedChunkId(chunk.id); setShowChunks(true); setReplay(detail.events.length); }}>
+            <strong>청크 {number + 1} · 획 {chunk.stroke_ids.length}개</strong>
+            <small>{time(chunk.started_at)} → {time(chunk.ended_at)}</small>
+            <small>{number === 0 ? '첫 유효 펜 획' : `이전 청크에서 ${((chunk.gap_ms || 0) / 1000).toFixed(1)}초 · 거리 ${(chunk.box_distance || 0).toFixed(3)}`}</small>
+            {transcript && <small>전사: {transcript.text || '읽지 못함'}{transcript.uncertain ? ' (불확실)' : ''}</small>}
+          </button>;
+        })}{!detail.chunks.length && <p className="empty">남아 있는 펜 획이 없어 청크가 없습니다.</p>}</div>
+        <h3>도움 이력</h3>{detail.helps.map(item => <div className="geometry-log" key={item.id}><strong>{time(item.provided_at)}</strong> · <MathText value={item.message} /></div>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}
+        <h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.type === 'stroke' ? `획 (기록 좌표 ${item.points.length}개)` : '지우기'}</p>)}</div>
+      </> : <p className="empty">왼쪽에서 학생의 문제 기록을 선택하세요.</p>}</section>
+    </div>
   </main>;
 }
