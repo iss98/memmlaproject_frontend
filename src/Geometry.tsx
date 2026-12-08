@@ -1,0 +1,234 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
+import { api, imageBlob, post } from './client';
+
+type Group = { id: string; name: string };
+type Problem = { id: string; stem: string; solution: string; answer: string; scaffolding: string; cognitive_attribute: string; misconception: string; difficulty: string; image_url: string };
+type StudySet = { id: string; name: string; kind: 'formative' | 'summative'; problem_ids: string[]; group_ids: string[] };
+type StudentProblem = Pick<Problem, 'id' | 'stem' | 'image_url'> & { answer: string; answer_saved_at?: string };
+type StudentSet = Pick<StudySet, 'id' | 'name' | 'kind'> & { problems: StudentProblem[] };
+type Point = { x: number; y: number; t: number };
+type InkEvent = { id: string; type: 'stroke' | 'erase'; area: 'worksheet'; points: Point[]; stroke_id?: string | null; started_at: string; ended_at: string; received_at?: string };
+type Help = { id: string; kind: string; message: string; provided_at: string };
+type EditorData = { groups: Group[]; problems: Problem[]; sets: StudySet[] };
+type Attempt = { id: string; student_id: string; set_id: string; problem_id: string; answer?: string; answer_saved_at?: string; last_activity_at?: string; help_count?: number };
+
+const blankProblem = () => ({ stem: '', solution: '', answer: '', scaffolding: '', cognitive_attribute: '', misconception: '', difficulty: '', image_url: '' });
+const time = (value?: string) => value ? new Date(value).toLocaleString('ko-KR') : '기록 없음';
+const errorText = (error: unknown) => (error as Error).message || '요청을 처리하지 못했습니다.';
+
+function GeometryImage({ assetId }: { assetId: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let active = true; let objectUrl = '';
+    imageBlob(assetId).then(blob => { objectUrl = URL.createObjectURL(blob); if (active) setUrl(objectUrl); else URL.revokeObjectURL(objectUrl); }).catch(() => setUrl(''));
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [assetId]);
+  return url ? <img className="geometry-problem-image" src={url} alt="기하 문제 그림" /> : <p className="hint">그림을 불러오는 중…</p>;
+}
+
+export function GeometryEditor({ back }: { back: () => void }) {
+  const [data, setData] = useState<EditorData | null>(null);
+  const [problem, setProblem] = useState(blankProblem());
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'formative' | 'summative'>('formative');
+  const [problemIds, setProblemIds] = useState<string[]>([]);
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [tab, setTab] = useState<'problems' | 'sets'>('problems');
+  const refresh = useCallback(() => api<EditorData>('/geometry/editor').then(setData).catch(e => setError(errorText(e))), []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  async function run(action: () => Promise<unknown>, message: string) {
+    setBusy(true); setError(''); setNotice('');
+    try { await action(); await refresh(); setNotice(message); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  async function uploadImage(file: File) {
+    await run(async () => {
+      const form = new FormData(); form.append('file', file);
+      const result = await api<{ url: string }>('/admin/uploads', { method: 'POST', body: form });
+      setProblem(current => ({ ...current, image_url: result.url }));
+    }, '그림을 올렸습니다. 문제를 저장해 주세요.');
+  }
+  async function importExcel(file: File) {
+    await run(async () => {
+      const form = new FormData(); form.append('file', file);
+      const result = await api<{ created: number }>('/geometry/problems/import', { method: 'POST', body: form });
+      setNotice(`${result.created}문제를 등록했습니다.`);
+    }, 'Excel 문제를 등록했습니다.');
+  }
+  function toggle(values: string[], value: string, update: (next: string[]) => void) {
+    update(values.includes(value) ? values.filter(item => item !== value) : [...values, value]);
+  }
+  function saveProblem(event: FormEvent) {
+    event.preventDefault();
+    void run(async () => { await post('/geometry/problems', problem); setProblem(blankProblem()); }, '문제를 등록했습니다.');
+  }
+  function saveSet(event: FormEvent) {
+    event.preventDefault();
+    void run(async () => {
+      await post('/geometry/sets', { name, kind, problem_ids: problemIds, group_ids: groupIds });
+      setName(''); setProblemIds([]); setGroupIds([]);
+    }, '문제 세트를 배정했습니다.');
+  }
+  return <main className="page geometry-page"><button className="back" onClick={back}>← 실험 선택으로</button>
+    <div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>문제와 평가 세트</h1><p>문제를 등록한 뒤 순서와 참여 그룹을 정해 세트를 배정합니다.</p></div>
+    <nav className="tabs"><button className={tab === 'problems' ? 'active' : ''} onClick={() => setTab('problems')}>문제 등록</button><button className={tab === 'sets' ? 'active' : ''} onClick={() => setTab('sets')}>세트 배정</button></nav>
+    {error && <p className="error" role="alert">{error}</p>}{notice && <p className="success" role="status">{notice}</p>}
+    {tab === 'problems' && <div className="geometry-grid"><div><section className="panel"><h2>문제 한 개 등록</h2><form onSubmit={saveProblem}>
+      <label>문제 글 (stem)<textarea required rows={4} value={problem.stem} onChange={e => setProblem({ ...problem, stem: e.target.value })} /></label>
+      <label>풀이 (solution)<textarea required rows={3} value={problem.solution} onChange={e => setProblem({ ...problem, solution: e.target.value })} /></label>
+      <label>정답 (answer)<input required value={problem.answer} onChange={e => setProblem({ ...problem, answer: e.target.value })} /></label>
+      <label>고정 스캐폴딩 문구<textarea rows={3} value={problem.scaffolding} onChange={e => setProblem({ ...problem, scaffolding: e.target.value })} /></label>
+      <label>인지 속성 (cognitive attribute)<input value={problem.cognitive_attribute} onChange={e => setProblem({ ...problem, cognitive_attribute: e.target.value })} /></label>
+      <label>오개념 (misconception)<textarea rows={2} value={problem.misconception} onChange={e => setProblem({ ...problem, misconception: e.target.value })} /></label>
+      <label>난이도 (difficulty)<input value={problem.difficulty} onChange={e => setProblem({ ...problem, difficulty: e.target.value })} /></label>
+      <label>문제 그림<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e => e.target.files?.[0] && void uploadImage(e.target.files[0])} /></label>
+      {problem.image_url && <><GeometryImage assetId={problem.image_url} /><button type="button" className="text-button" onClick={() => setProblem({ ...problem, image_url: '' })}>그림 제거</button></>}
+      <button className="primary" disabled={busy}>문제 등록</button>
+    </form></section><section className="panel"><h2>Excel 일괄 등록</h2><p className="hint">첫 행 열 이름: stem, solution, answer, scaffolding, cognitive_attribute, misconception, difficulty, image_url. image_url에는 먼저 올린 그림의 파일 ID를 넣습니다. 최대 200문제.</p><input type="file" accept=".xlsx" disabled={busy} onChange={e => e.target.files?.[0] && void importExcel(e.target.files[0])} /></section></div>
+    <section className="panel"><h2>등록된 문제 · {data?.problems.length ?? 0}</h2>{data?.problems.map((item, index) => <div className="list-row" key={item.id}><strong>{index + 1}. {item.stem.slice(0, 90)}</strong><small>정답: {item.answer} · 난이도: {item.difficulty || '미입력'}</small></div>)}{data?.problems.length === 0 && <p className="empty">등록된 문제가 없습니다.</p>}</section></div>}
+    {tab === 'sets' && <div className="geometry-grid"><section className="panel"><h2>세트 만들기</h2><form onSubmit={saveSet}><label>세트 이름<input required value={name} onChange={e => setName(e.target.value)} /></label><label>유형<select value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="formative">형성평가 · 도움받기</option><option value="summative">총괄평가 · 도움 없음</option></select></label>
+      <fieldset><legend>문제와 순서</legend><p className="hint">체크한 순서대로 학생에게 보입니다.</p>{data?.problems.map(item => <label className="check" key={item.id}><input type="checkbox" checked={problemIds.includes(item.id)} onChange={() => toggle(problemIds, item.id, setProblemIds)} />{item.stem.slice(0, 80)}</label>)}</fieldset>
+      <fieldset><legend>참여 그룹</legend>{data?.groups.map(item => <label className="check" key={item.id}><input type="checkbox" checked={groupIds.includes(item.id)} onChange={() => toggle(groupIds, item.id, setGroupIds)} />{item.name}</label>)}</fieldset>
+      <button className="primary" disabled={busy || !name.trim() || !problemIds.length || !groupIds.length}>세트 배정</button></form></section>
+      <section className="panel"><h2>배정된 세트</h2>{data?.sets.map(item => <div className="list-row" key={item.id}><strong>{item.name} · {item.kind === 'formative' ? '형성평가' : '총괄평가'}</strong><small>{item.problem_ids.length}문제 · {item.group_ids.map(id => data.groups.find(group => group.id === id)?.name || id).join(', ')}</small></div>)}</section></div>}
+  </main>;
+}
+
+function liveStrokes(events: InkEvent[]) {
+  const strokes = new Map<string, InkEvent>();
+  for (const event of events) {
+    if (event.type === 'stroke') strokes.set(event.id, event);
+    if (event.type === 'erase' && event.stroke_id) strokes.delete(event.stroke_id);
+  }
+  return [...strokes.values()];
+}
+
+function distance(point: Point, a: Point, b: Point, width: number, height: number) {
+  const px = point.x * width, py = point.y * height, ax = a.x * width, ay = a.y * height, bx = b.x * width, by = b.y * height;
+  const dx = bx - ax, dy = by - ay;
+  const factor = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - ax - factor * dx, py - ay - factor * dy);
+}
+
+function Worksheet({ problem, events, tool = 'pen', onEvent, disabled = false }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: 'pen' | 'eraser'; onEvent?: (event: InkEvent) => void; disabled?: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const drawing = useRef<Point[] | null>(null);
+  const [draft, setDraft] = useState<Point[]>([]);
+  const [size, setSize] = useState({ width: 1, height: 1 });
+  useEffect(() => {
+    if (!sheet.current) return;
+    const observer = new ResizeObserver(() => setSize({ width: sheet.current!.clientWidth, height: sheet.current!.clientHeight }));
+    observer.observe(sheet.current); setSize({ width: sheet.current.clientWidth, height: sheet.current.clientHeight });
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const element = canvas.current; if (!element) return;
+    const pixelRatio = window.devicePixelRatio || 1;
+    element.width = Math.max(1, Math.round(size.width * pixelRatio)); element.height = Math.max(1, Math.round(size.height * pixelRatio));
+    const ctx = element.getContext('2d'); if (!ctx) return;
+    ctx.scale(pixelRatio, pixelRatio); ctx.strokeStyle = '#173f5c'; ctx.fillStyle = '#173f5c'; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const points of [...liveStrokes(events).map(event => event.points), draft]) {
+      if (!points.length) continue;
+      if (points.length === 1) { ctx.beginPath(); ctx.arc(points[0].x * size.width, points[0].y * size.height, 1.5, 0, Math.PI * 2); ctx.fill(); continue; }
+      ctx.beginPath(); points.forEach((point, index) => index ? ctx.lineTo(point.x * size.width, point.y * size.height) : ctx.moveTo(point.x * size.width, point.y * size.height)); ctx.stroke();
+    }
+  }, [events, draft, size]);
+  function point(event: PointerEvent<HTMLCanvasElement>): Point {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)), t: Date.now() };
+  }
+  function start(event: PointerEvent<HTMLCanvasElement>) {
+    if (disabled || !onEvent) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const current = point(event);
+    if (tool === 'eraser') {
+      const target = [...liveStrokes(events)].reverse().find(stroke => stroke.points.some((p, index) => distance(current, p, stroke.points[Math.min(index + 1, stroke.points.length - 1)], size.width, size.height) < 15));
+      if (target) { const stamp = new Date().toISOString(); onEvent({ id: crypto.randomUUID(), type: 'erase', area: 'worksheet', points: [], stroke_id: target.id, started_at: stamp, ended_at: stamp }); }
+      return;
+    }
+    drawing.current = [current]; setDraft([current]);
+  }
+  function move(event: PointerEvent<HTMLCanvasElement>) {
+    if (!drawing.current) return;
+    drawing.current.push(point(event)); setDraft([...drawing.current]);
+  }
+  function finish(event: PointerEvent<HTMLCanvasElement>) {
+    if (!drawing.current || !onEvent) return;
+    const points = drawing.current; points.push(point(event)); drawing.current = null; setDraft([]);
+    const step = Math.max(1, Math.ceil(points.length / 900));
+    const sampled = points.filter((_, index) => index % step === 0 || index === points.length - 1);
+    onEvent({ id: crypto.randomUUID(), type: 'stroke', area: 'worksheet', points: sampled, started_at: new Date(points[0].t).toISOString(), ended_at: new Date().toISOString() });
+  }
+  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><p className="geometry-stem">{problem.stem}</p>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: tool === 'eraser' ? 'crosshair' : 'crosshair' }} /></div>;
+}
+
+export function GeometrySelect({ back, open }: { back: () => void; open: (id: string) => void }) {
+  const [sets, setSets] = useState<StudySet[]>([]); const [error, setError] = useState('');
+  useEffect(() => { api<StudySet[]>('/geometry/my').then(setSets).catch(e => setError(errorText(e))); }, []);
+  return <main className="page geometry-page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>배정된 문제 세트</h1></div>{error && <p className="error">{error}</p>}
+    <div className="modeling-choices">{sets.map(item => <button className="modeling-choice" key={item.id} onClick={() => open(item.id)}><strong>{item.name}</strong><span>{item.kind === 'formative' ? '형성평가 · 도움받기 가능' : '총괄평가'} · {item.problem_ids.length}문제</span></button>)}</div>{!sets.length && !error && <p className="empty">배정된 세트가 없습니다.</p>}</main>;
+}
+
+export function GeometryStudent({ id, back }: { id: string; back: () => void }) {
+  const [studySet, setStudySet] = useState<StudentSet | null>(null); const [index, setIndex] = useState(0);
+  const [events, setEvents] = useState<InkEvent[]>([]); const [answer, setAnswer] = useState(''); const [savedAnswer, setSavedAnswer] = useState(''); const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
+  const [pending, setPending] = useState<InkEvent | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [help, setHelp] = useState<Help | null>(null);
+  useEffect(() => {
+    if (!pending && answer === savedAnswer) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [pending, answer, savedAnswer]);
+  useEffect(() => { api<StudentSet>(`/geometry/sets/${id}`).then(setStudySet).catch(e => setError(errorText(e))); }, [id]);
+  const problem = studySet?.problems[index];
+  useEffect(() => { if (!problem) return; setEvents([]); setAnswer(problem.answer || ''); setSavedAnswer(problem.answer || ''); setHelp(null); setError(''); setNotice(''); api<InkEvent[]>(`/geometry/sets/${id}/problems/${problem.id}/events`).then(setEvents).catch(e => setError(errorText(e))); }, [id, problem?.id]);
+  async function saveEvent(item: InkEvent) {
+    if (!problem) return;
+    setPending(item); setError('');
+    try {
+      await post(`/geometry/sets/${id}/problems/${problem.id}/events`, item);
+      setEvents(current => [...current, item]); setPending(null);
+    } catch (e) { setError(`손글씨를 저장하지 못했습니다: ${errorText(e)}`); }
+  }
+  async function saveAnswer() {
+    if (!problem) return false; setBusy(true); setError('');
+    try {
+      await api(`/geometry/sets/${id}/problems/${problem.id}/answer`, { method: 'PUT', body: JSON.stringify({ answer }) });
+      setSavedAnswer(answer); setStudySet(current => current ? ({ ...current, problems: current.problems.map(item => item.id === problem.id ? { ...item, answer } : item) }) : current);
+      setNotice('정답을 저장했습니다.'); return true;
+    } catch (e) { setError(errorText(e)); return false; } finally { setBusy(false); }
+  }
+  async function navigate(next?: number) {
+    if (pending || busy) return;
+    if (answer !== savedAnswer && !(await saveAnswer())) return;
+    if (next === undefined) back(); else setIndex(next);
+  }
+  async function fixedHelp() {
+    if (!problem) return; setBusy(true); setError('');
+    try { setHelp(await post<Help>(`/geometry/sets/${id}/problems/${problem.id}/help/fixed`, {})); }
+    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  if (!studySet || !problem) return <main className="page"><button className="back" onClick={back}>← 세트 선택</button>{error || '문제를 불러오는 중…'}</main>;
+  return <main className="page geometry-page geometry-solve"><button className="back" disabled={!!pending || busy} onClick={() => void navigate()}>← 세트 선택</button><div className="geometry-solve-head"><div><p className="section-label">{studySet.kind === 'formative' ? '형성평가' : '총괄평가'} · {studySet.name}</p><h1>{index + 1} / {studySet.problems.length}번 문제</h1></div><div className="geometry-tools"><button className={tool === 'pen' ? 'primary' : 'secondary'} onClick={() => setTool('pen')}>펜</button><button className={tool === 'eraser' ? 'primary' : 'secondary'} onClick={() => setTool('eraser')}>지우개</button></div></div>
+    <div className="geometry-question-nav">{studySet.problems.map((item, number) => <button key={item.id} className={number === index ? 'active' : ''} disabled={!!pending || busy} onClick={() => void navigate(number)}>{number + 1}번</button>)}</div>
+    {error && <p className="error" role="alert">{error}</p>}{pending && <button className="secondary" onClick={() => void saveEvent(pending)}>저장 다시 시도</button>}{notice && <p className="success">{notice}</p>}
+    <div className="geometry-solve-grid"><section className="geometry-paper"><Worksheet key={problem.id} problem={problem} events={events} tool={tool} disabled={!!pending} onEvent={item => void saveEvent(item)} /></section><aside className="geometry-sidebar"><section className="panel"><h2>정답 작성</h2><label>최종 정답<textarea rows={4} value={answer} onChange={e => { setAnswer(e.target.value); setNotice(''); }} placeholder="정답을 입력하세요" /></label><button className="primary" disabled={busy || !!pending} onClick={() => void saveAnswer()}>정답 저장</button><p className="hint">문제 이동 전 정답을 저장하세요. 손글씨는 획마다 자동 저장됩니다.</p></section>
+      {studySet.kind === 'formative' && <section className="panel"><h2>도움받기</h2><button className="secondary" disabled={busy || !!pending} onClick={() => void fixedHelp()}>정해진 도움 문구 보기</button>{help && <p className="geometry-help">{help.message}<small>제공 시각 {time(help.provided_at)}</small></p>}<p className="hint">손글씨 기반 힌트, 잘못된 영역 표시, 짧은 오류 지적은 판정 기준을 정한 뒤 제공됩니다.</p></section>}
+      <section className="panel"><h2>풀이 기록</h2><p>{events.filter(item => item.type === 'stroke').length}개 획 · {events.filter(item => item.type === 'erase').length}번 지움</p>{events.length > 0 && <p className="hint">마지막 작성: {time(events[events.length - 1].ended_at)}</p>}</section></aside></div>
+  </main>;
+}
+
+export function GeometryResults({ groupId, back }: { groupId: string; back: () => void }) {
+  const [data, setData] = useState<{ students: { id: string; display_name: string }[]; sets: StudySet[]; attempts: Attempt[] } | null>(null);
+  const [detail, setDetail] = useState<{ attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[] } | null>(null);
+  const [error, setError] = useState(''); const [replay, setReplay] = useState(0);
+  useEffect(() => { api<typeof data>(`/geometry/groups/${groupId}/results`).then(setData).catch(e => setError(errorText(e))); }, [groupId]);
+  async function show(id: string) { setError(''); try { const item = await api<{ attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[] }>(`/geometry/groups/${groupId}/attempts/${id}`); setDetail(item); setReplay(item.events.length); } catch (e) { setError(errorText(e)); } }
+  return <main className="page geometry-page"><button className="back" onClick={back}>← 실험 선택으로</button><div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>학생 풀이 현황</h1><p>학생별 활동 시각과 도움 기록을 확인합니다.</p></div>{error && <p className="error">{error}</p>}
+    <div className="geometry-grid"><section className="panel"><h2>배정 및 진행</h2>{data?.sets.map(studySet => <div key={studySet.id} className="geometry-result-set"><h3>{studySet.name} <small>{studySet.kind === 'formative' ? '형성평가' : '총괄평가'}</small></h3>{data.students.map(student => <div key={student.id}><strong>{student.display_name}</strong>{studySet.problem_ids.map((problemId, number) => { const attempt = data.attempts.find(item => item.set_id === studySet.id && item.student_id === student.id && item.problem_id === problemId); return <button className="geometry-attempt" key={problemId} disabled={!attempt} onClick={() => attempt && void show(attempt.id)}>{number + 1}번 · {attempt ? `${time(attempt.last_activity_at || attempt.answer_saved_at)} · 도움 ${attempt.help_count || 0}회` : '시작 전'}</button>; })}</div>)}</div>)}{data?.sets.length === 0 && <p className="empty">이 그룹에 배정된 세트가 없습니다.</p>}</section>
+      <section className="panel"><h2>상세 기록</h2>{detail ? <><p>정답: {detail.attempt.answer || '미입력'} · 저장: {time(detail.attempt.answer_saved_at)}</p><p>획 {detail.events.filter(item => item.type === 'stroke').length}개 · 지움 {detail.events.filter(item => item.type === 'erase').length}회</p><label>시간순 재생 · {replay} / {detail.events.length}개 이벤트<input type="range" min="0" max={detail.events.length} value={replay} onChange={e => setReplay(Number(e.target.value))} /></label><div className="geometry-replay"><Worksheet problem={detail.problem} events={detail.events.slice(0, replay)} disabled /></div><h3>도움 이력</h3>{detail.helps.map(item => <p className="geometry-log" key={item.id}><strong>{time(item.provided_at)}</strong> · {item.message}</p>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}<h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.type === 'stroke' ? `획 (${item.points.length}점)` : '지우기'}</p>)}</div></> : <p className="empty">왼쪽에서 학생의 문제 기록을 선택하세요.</p>}</section></div>
+  </main>;
+}
