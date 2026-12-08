@@ -97,3 +97,11 @@ export async function imageBlob(assetId: string): Promise<Blob> {
   if (!response.ok) throw new Error('이미지를 불러올 수 없습니다.');
   return response.blob();
 }
+
+export async function downloadModeling(subgroupIds: string[], problemNumbers: number[]): Promise<Blob> {
+  const response = await authenticatedFetch('/modeling/export', {
+    method: 'POST', body: JSON.stringify({ subgroup_ids: subgroupIds, problem_numbers: problemNumbers }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response.blob();
+}
