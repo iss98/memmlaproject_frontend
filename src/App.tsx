@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
+import { MathText } from './MathText';
 import { api, clearSession, downloadModeling, hasSession, imageBlob, login, post } from './client';
 import { AffectiveAdmin, AffectiveSelect, AffectiveStudentSurvey } from './Affective';
 import { GeometryEditor, GeometryResults, GeometrySelect, GeometryStudent } from './Geometry';
@@ -32,16 +31,6 @@ function stageText(stage: number) {
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, 'ko', { numeric: true });
 const formatTime = (value?: string) => value ? new Date(value).toLocaleString('ko-KR') : '기록 없음';
-
-function MathText({ value }: { value: string }) {
-  return <>{value.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g).map((part, index) => {
-    if (!part.startsWith('$') || !part.endsWith('$')) return <span key={index}>{part}</span>;
-    const displayMode = part.startsWith('$$');
-    try {
-      return <span key={index} dangerouslySetInnerHTML={{ __html: katex.renderToString(part.slice(displayMode ? 2 : 1, displayMode ? -2 : -1), { displayMode, throwOnError: true, trust: false }) }} />;
-    } catch { return <span key={index}>{part}</span>; }
-  })}</>;
-}
 
 function ErrorLine({ message }: { message: string }) {
   return message ? <p className="error" role="alert">{message}</p> : null;
