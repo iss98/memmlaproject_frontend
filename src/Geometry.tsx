@@ -7,7 +7,7 @@ type CatalogItem = { id: string; name: string; description: string };
 type Difficulty = 'easy' | 'medium' | 'difficult';
 type Problem = { id: string; stem: string; solution: string; answer: string; scaffolding: string; cognitive_attribute_ids?: string[]; misconception_ids?: string[]; cognitive_attribute?: string; misconception?: string; difficulty: string; image_url: string };
 type ProblemDraft = Omit<Problem, 'id' | 'cognitive_attribute' | 'misconception' | 'difficulty' | 'cognitive_attribute_ids' | 'misconception_ids'> & { difficulty: Difficulty | ''; cognitive_attribute_ids: string[]; misconception_ids: string[] };
-type StudySet = { id: string; name: string; kind: 'formative' | 'summative'; problem_ids: string[]; group_ids: string[] };
+type StudySet = { id: string; name: string; kind: 'formative' | 'summative'; problem_ids: string[]; group_ids: string[]; has_attempts?: boolean; can_edit?: boolean };
 type StudentProblem = Pick<Problem, 'id' | 'stem' | 'image_url'> & { answer: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: 1 | 2 | 3 | 4; help?: Help | null };
 type StudentSet = Pick<StudySet, 'id' | 'name' | 'kind'> & { problems: StudentProblem[] };
 type Point = { x: number; y: number; t: number };
@@ -44,6 +44,7 @@ export function GeometryEditor({ back }: { back: () => void }) {
   const [kind, setKind] = useState<'formative' | 'summative'>('formative');
   const [problemIds, setProblemIds] = useState<string[]>([]);
   const [groupIds, setGroupIds] = useState<string[]>([]);
+  const [editingSetId, setEditingSetId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -104,11 +105,30 @@ export function GeometryEditor({ back }: { back: () => void }) {
   }
   function saveSet(event: FormEvent) {
     event.preventDefault();
+    const setId = editingSetId;
     void run(async () => {
-      await post('/geometry/sets', { name, kind, problem_ids: problemIds, group_ids: groupIds });
-      setName(''); setProblemIds([]); setGroupIds([]);
-    }, '문제 세트를 배정했습니다.');
+      const body = { name, kind, problem_ids: problemIds, group_ids: groupIds };
+      if (setId) await api(`/geometry/sets/${setId}`, { method: 'PUT', body: JSON.stringify(body) });
+      else await post('/geometry/sets', body);
+      setName(''); setKind('formative'); setProblemIds([]); setGroupIds([]); setEditingSetId('');
+    }, setId ? '문제 세트를 수정했습니다.' : '문제 세트를 배정했습니다.');
   }
+  function editSet(item: StudySet) {
+    if (item.can_edit === false) return;
+    setName(item.name); setKind(item.kind); setProblemIds([...item.problem_ids]); setGroupIds([...item.group_ids]);
+    setEditingSetId(item.id); setTab('sets'); setError(''); setNotice('');
+    document.querySelector('.geometry-set-editor')?.scrollIntoView({ behavior: 'smooth' });
+  }
+  function moveSelectedProblem(position: number, direction: -1 | 1) {
+    setProblemIds(current => {
+      const next = [...current]; const target = position + direction;
+      if (target < 0 || target >= next.length) return current;
+      [next[position], next[target]] = [next[target], next[position]];
+      return next;
+    });
+  }
+  const editingSet = data?.sets.find(item => item.id === editingSetId);
+  const setLocked = !!editingSet?.has_attempts;
   return <main className="page geometry-page"><button className="back" onClick={back}>← 실험 선택으로</button>
     <div className="page-intro compact"><p className="section-label">기하 문제 풀이</p><h1>문제와 평가 세트</h1><p>문제를 등록한 뒤 순서와 참여 그룹을 정해 세트를 배정합니다.</p></div>
     <nav className="tabs"><button className={tab === 'problems' ? 'active' : ''} onClick={() => setTab('problems')}>문제 등록·수정</button><button className={tab === 'catalog' ? 'active' : ''} onClick={() => setTab('catalog')}>인지요소·오개념</button><button className={tab === 'sets' ? 'active' : ''} onClick={() => setTab('sets')}>세트 배정</button></nav>
@@ -128,11 +148,11 @@ export function GeometryEditor({ back }: { back: () => void }) {
     </form></section><section className="panel"><h2>Excel 일괄 등록</h2><p className="hint">필수 열: stem, solution, answer, difficulty. 선택 열: scaffolding, cognitive_attribute, misconception, image_url. 난이도는 easy / medium / difficult 중 하나이며 인지요소와 오개념은 미리 등록한 이름을 입력합니다. 여러 개는 세미콜론(;)으로 구분하세요. image_url에는 먼저 올린 그림의 파일 ID를 넣습니다. 최대 200문제.</p><input type="file" accept=".xlsx" disabled={busy} onChange={e => e.target.files?.[0] && void importExcel(e.target.files[0])} /></section></div>
     <section className="panel"><h2>등록된 문제 · {data?.problems.length ?? 0}</h2>{data?.problems.map((item, index) => <div className="list-row geometry-problem-row" key={item.id}><strong>{index + 1}. {item.stem.slice(0, 90)}</strong><small>정답: {item.answer} · 난이도: {item.difficulty || '미입력'}</small><small>인지요소: {item.cognitive_attribute_ids ? item.cognitive_attribute_ids.map(id => data.attributes.find(x => x.id === id)?.name || id).join(', ') || '없음' : item.cognitive_attribute || '없음'} · 오개념: {item.misconception_ids ? item.misconception_ids.map(id => data.misconceptions.find(x => x.id === id)?.name || id).join(', ') || '없음' : item.misconception || '없음'}</small><button className="text-button" onClick={() => editProblem(item)}>수정</button></div>)}{data?.problems.length === 0 && <p className="empty">등록된 문제가 없습니다.</p>}</section></div>}
     {tab === 'catalog' && <div className="geometry-grid geometry-catalog-grid">{(['attributes', 'misconceptions'] as const).map(catalogKind => { const draft = catalogDrafts[catalogKind]; const items = data?.[catalogKind] || []; const label = catalogKind === 'attributes' ? '인지요소' : '오개념'; return <section className="panel" key={catalogKind}><h2>{label} 등록·수정</h2><form onSubmit={event => saveCatalog(event, catalogKind)}><label>{label} 이름<input required value={draft.name} onChange={e => setCatalogDraft(catalogKind, { ...draft, name: e.target.value })} /></label><label>설명<textarea rows={3} value={draft.description} onChange={e => setCatalogDraft(catalogKind, { ...draft, description: e.target.value })} /></label><div className="geometry-editor-actions"><button className="primary" disabled={busy}>{draft.editingId ? '수정 저장' : `${label} 등록`}</button>{draft.editingId && <button type="button" className="secondary" onClick={() => setCatalogDraft(catalogKind, blankCatalog())}>수정 취소</button>}</div></form><div className="geometry-catalog-list">{items.map(item => <div className="list-row geometry-problem-row" key={item.id}><strong>{item.name}</strong>{item.description && <small>{item.description}</small>}<button className="text-button" onClick={() => setCatalogDraft(catalogKind, { name: item.name, description: item.description || '', editingId: item.id })}>수정</button></div>)}{!items.length && <p className="empty">등록된 {label}이 없습니다.</p>}</div></section>; })}</div>}
-    {tab === 'sets' && <div className="geometry-grid"><section className="panel"><h2>세트 만들기</h2><form onSubmit={saveSet}><label>세트 이름<input required value={name} onChange={e => setName(e.target.value)} /></label><label>유형<select value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="formative">형성평가 · 도움받기</option><option value="summative">총괄평가 · 도움 없음</option></select></label>
-      <fieldset><legend>문제와 순서</legend><p className="hint">체크한 순서대로 학생에게 보입니다. 모든 세트는 4의 배수로 선택하세요. 형성평가는 각 문제에 고정 스캐폴딩 문구가 필요합니다.</p><p className="hint">현재 {problemIds.length}문제 선택 · {problemIds.length > 0 && problemIds.length % 4 === 0 ? '배정 가능' : '4의 배수 필요'}</p>{data?.problems.map(item => <label className="check" key={item.id}><input type="checkbox" checked={problemIds.includes(item.id)} onChange={() => toggle(problemIds, item.id, setProblemIds)} />{item.stem.slice(0, 80)}</label>)}</fieldset>
-      <fieldset><legend>참여 그룹</legend>{data?.groups.map(item => <label className="check" key={item.id}><input type="checkbox" checked={groupIds.includes(item.id)} onChange={() => toggle(groupIds, item.id, setGroupIds)} />{item.name}</label>)}</fieldset>
-      <button className="primary" disabled={busy || !name.trim() || !problemIds.length || problemIds.length % 4 !== 0 || !groupIds.length}>세트 배정</button></form></section>
-      <section className="panel"><h2>배정된 세트</h2>{data?.sets.map(item => <div className="list-row" key={item.id}><strong>{item.name} · {item.kind === 'formative' ? '형성평가' : '총괄평가'}</strong><small>{item.problem_ids.length}문제 · {item.group_ids.map(id => data.groups.find(group => group.id === id)?.name || id).join(', ')}{item.problem_ids.length % 4 !== 0 ? ' · 기존 세트: 문제 수 확인 필요' : ''}</small></div>)}</section></div>}
+    {tab === 'sets' && <div className="geometry-grid"><section className="panel geometry-set-editor"><h2>{editingSetId ? '세트 수정' : '세트 만들기'}</h2>{setLocked && <p className="hint">학생 풀이가 시작되어 세트 이름만 수정할 수 있습니다.</p>}<form onSubmit={saveSet}><label>세트 이름<input required value={name} onChange={e => setName(e.target.value)} /></label><label>유형<select disabled={setLocked} value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="formative">형성평가 · 도움받기</option><option value="summative">총괄평가 · 도움 없음</option></select></label>
+      <fieldset><legend>문제와 순서</legend><p className="hint">모든 학생에게 같은 문제 순서가 적용됩니다. 도움 유형만 학생별로 1→2→3→4 순환 배정됩니다. 문제 수는 4의 배수여야 합니다.</p><p className="hint">현재 {problemIds.length}문제 선택 · {problemIds.length > 0 && problemIds.length % 4 === 0 ? '배정 가능' : '4의 배수 필요'}</p><div className="geometry-set-order">{problemIds.map((problemId, position) => <div key={problemId}><span>{position + 1}. {data?.problems.find(item => item.id === problemId)?.stem.slice(0, 65) || problemId}</span><button type="button" className="secondary" aria-label={`${position + 1}번 문제 위로`} disabled={setLocked || position === 0} onClick={() => moveSelectedProblem(position, -1)}>↑</button><button type="button" className="secondary" aria-label={`${position + 1}번 문제 아래로`} disabled={setLocked || position === problemIds.length - 1} onClick={() => moveSelectedProblem(position, 1)}>↓</button></div>)}</div>{data?.problems.map(item => <label className="check" key={item.id}><input type="checkbox" disabled={setLocked} checked={problemIds.includes(item.id)} onChange={() => toggle(problemIds, item.id, setProblemIds)} />{item.stem.slice(0, 80)}</label>)}</fieldset>
+      <fieldset><legend>참여 그룹</legend>{data?.groups.map(item => <label className="check" key={item.id}><input type="checkbox" disabled={setLocked} checked={groupIds.includes(item.id)} onChange={() => toggle(groupIds, item.id, setGroupIds)} />{item.name}</label>)}</fieldset>
+      <div className="geometry-editor-actions"><button className="primary" disabled={busy || !name.trim() || (!setLocked && (!problemIds.length || problemIds.length % 4 !== 0 || !groupIds.length))}>{editingSetId ? '수정 저장' : '세트 배정'}</button>{editingSetId && <button type="button" className="secondary" onClick={() => { setEditingSetId(''); setName(''); setKind('formative'); setProblemIds([]); setGroupIds([]); }}>수정 취소</button>}</div></form></section>
+      <section className="panel"><h2>배정된 세트</h2>{data?.sets.map(item => <div className="list-row geometry-problem-row" key={item.id}><strong>{item.name} · {item.kind === 'formative' ? '형성평가' : '총괄평가'}</strong><small>{item.problem_ids.length}문제 · {item.group_ids.map(id => data.groups.find(group => group.id === id)?.name || id).join(', ')}{item.problem_ids.length % 4 !== 0 ? ' · 기존 세트: 문제 수 확인 필요' : ''}</small><button className="text-button" disabled={item.can_edit === false} onClick={() => editSet(item)}>{item.can_edit === false ? '수정 권한 없음' : '수정'}</button></div>)}</section></div>}
   </main>;
 }
 
