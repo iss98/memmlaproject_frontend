@@ -3,6 +3,7 @@ import { MathText } from './MathText';
 import { api, clearSession, downloadModeling, hasSession, imageBlob, login, post } from './client';
 import { AffectiveAdmin, AffectiveSelect, AffectiveStudentSurvey } from './Affective';
 import { GeometryEditor, GeometryResults, GeometrySelect, GeometryStudent } from './Geometry';
+import { MccbaEditor, MccbaResults, MccbaSelect, MccbaStudent } from './Mccba';
 
 type Role = 'student' | 'teacher' | 'admin';
 type User = { id: string; username: string; display_name: string; role: Role; group_id?: string; group_ids?: string[] };
@@ -16,12 +17,12 @@ type Message = { id: string; sender_id?: string; sender_name: string; text: stri
 type Roster = { groups: Group[]; users: User[]; modeling_problems: ModelingProblem[]; modeling_sets: StudySet[]; subgroups: Subgroup[] };
 type Home = { user: User; groups: Group[]; experiment_ids: string[] };
 type ModelingState = { subgroup: Subgroup; study_set: StudySet & { phases: Phase[] }; stage: number; ready: boolean; messages: Message[]; typing: string[]; preference?: string; candidates: Record<string, string>; own_candidate: string };
-type View = 'home' | 'accounts' | 'modelingAdmin' | 'results' | 'modelingSelect' | 'modeling' | 'logs' | 'affectiveAdmin' | 'affectiveSelect' | 'affective' | 'geometryAdmin' | 'geometrySelect' | 'geometry' | 'geometryResults';
+type View = 'home' | 'accounts' | 'modelingAdmin' | 'results' | 'modelingSelect' | 'modeling' | 'logs' | 'affectiveAdmin' | 'affectiveSelect' | 'affective' | 'geometryAdmin' | 'geometrySelect' | 'geometry' | 'geometryResults' | 'mccbaAdmin' | 'mccbaSelect' | 'mccba' | 'mccbaResults';
 
 const experiments = [
   { id: 'modeling', name: '수학적 모델링', description: '문제를 함께 읽고 대화하며 해결합니다.', active: true },
   { id: 'affective', name: '정의적 영역 설문', description: '배정된 설문에 응답하거나 설문을 만듭니다.', active: true },
-  { id: 'mccba', name: 'MCCBA', description: '추후 제공 예정', active: false },
+  { id: 'mccba', name: 'MCCBA', description: '문제를 풀며 생각을 말하고 회고 대화를 진행합니다.', active: true },
   { id: 'geometry', name: '기하문제풀이', description: '문제 위에 손글씨로 풀이하고 정답을 작성합니다.', active: true },
 ];
 
@@ -86,7 +87,7 @@ function Header({ user, back, onLogout }: { user: User; back?: () => void; onLog
   </header>;
 }
 
-function HomeView({ home, openAccounts, openModelingAdmin, openModeling, openAffective, openGeometry, openResults, openGeometryResults }: { home: Home; openAccounts: (role?: 'student' | 'teacher') => void; openModelingAdmin: () => void; openModeling: () => void; openAffective: () => void; openGeometry: () => void; openResults: (groupId: string) => void; openGeometryResults: (groupId: string) => void }) {
+function HomeView({ home, openAccounts, openModelingAdmin, openModeling, openAffective, openGeometry, openMccba, openResults, openGeometryResults, openMccbaResults }: { home: Home; openAccounts: (role?: 'student' | 'teacher') => void; openModelingAdmin: () => void; openModeling: () => void; openAffective: () => void; openGeometry: () => void; openMccba: () => void; openResults: (groupId: string) => void; openGeometryResults: (groupId: string) => void; openMccbaResults: (groupId: string) => void }) {
   const user = home.user;
   return <main className="page home-page">
     <div className="page-intro"><p className="section-label">실험 선택</p><h1>{user.role === 'admin' ? '실험 준비하기' : `${user.display_name}님, 오늘의 실험을 시작하세요.`}</h1><p>참여할 실험을 선택하면 해당 활동으로 이동합니다.</p></div>
@@ -96,11 +97,11 @@ function HomeView({ home, openAccounts, openModelingAdmin, openModeling, openAff
       return <article className={`experiment-card ${!available ? 'disabled' : ''}`} key={experiment.id}>
         <div className="experiment-mark">{experiment.id === 'modeling' ? 'ƒ(x)' : experiment.id === 'affective' ? '◉' : experiment.id === 'mccba' ? 'M' : '△'}</div>
         <div><h2>{user.role === 'student' && experiment.id === 'mccba' ? '문제풀이대화' : experiment.name}</h2><p>{experiment.description}</p></div>
-        <button disabled={!available} onClick={experiment.id === 'affective' ? openAffective : experiment.id === 'geometry' ? openGeometry : user.role === 'student' ? openModeling : openModelingAdmin}>{available ? '들어가기' : experiment.active ? '배정되지 않음' : '준비 중'}</button>
+        <button disabled={!available} onClick={experiment.id === 'affective' ? openAffective : experiment.id === 'geometry' ? openGeometry : experiment.id === 'mccba' ? openMccba : user.role === 'student' ? openModeling : openModelingAdmin}>{available ? '들어가기' : experiment.active ? '배정되지 않음' : '준비 중'}</button>
       </article>;
     })}</section>
     {user.role !== 'student' && <section className="group-section"><div className="section-head"><h2>그룹 결과</h2><p>{user.role === 'admin' ? '모든 그룹의 학생별 진행 상황을 볼 수 있습니다.' : '연결된 그룹의 학생별 진행 상황을 볼 수 있습니다.'}</p></div>
-      <div className="group-grid">{home.groups.map(group => <div className="group-card" key={group.id}><span>{group.name}</span><button className="text-button" onClick={() => openResults(group.id)}>모델링 결과</button><button className="text-button" onClick={() => openGeometryResults(group.id)}>기하 결과</button></div>)}{home.groups.length === 0 && <p className="empty">표시할 그룹이 없습니다.</p>}</div>
+      <div className="group-grid">{home.groups.map(group => <div className="group-card" key={group.id}><span>{group.name}</span><button className="text-button" onClick={() => openResults(group.id)}>모델링 결과</button><button className="text-button" onClick={() => openGeometryResults(group.id)}>기하 결과</button><button className="text-button" onClick={() => openMccbaResults(group.id)}>MCCBA 결과</button></div>)}{home.groups.length === 0 && <p className="empty">표시할 그룹이 없습니다.</p>}</div>
     </section>}
   </main>;
 }
@@ -445,7 +446,7 @@ function ModelingView({ subgroupId, back }: { subgroupId: string; back: () => vo
 }
 
 export default function App() {
-  const saved = useRef((() => { try { return JSON.parse(sessionStorage.getItem('experiment-view') || '{}') as { view?: View; groupId?: string; subgroupId?: string; affectiveId?: string; geometryId?: string }; } catch { return {}; } })());
+  const saved = useRef((() => { try { return JSON.parse(sessionStorage.getItem('experiment-view') || '{}') as { view?: View; groupId?: string; subgroupId?: string; affectiveId?: string; geometryId?: string; mccbaId?: string }; } catch { return {}; } })());
   const [user, setUser] = useState<User | null>(null);
   const [home, setHome] = useState<Home | null>(null);
   const [view, setView] = useState<View>(saved.current.view || 'home');
@@ -453,12 +454,13 @@ export default function App() {
   const [subgroupId, setSubgroupId] = useState(saved.current.subgroupId || '');
   const [affectiveId, setAffectiveId] = useState(saved.current.affectiveId || '');
   const [geometryId, setGeometryId] = useState(saved.current.geometryId || '');
+  const [mccbaId, setMccbaId] = useState(saved.current.mccbaId || '');
   const [accountEntry, setAccountEntry] = useState<'student' | 'teacher' | undefined>();
   const [authReady, setAuthReady] = useState(false);
   const [error, setError] = useState('');
 
   const loadHome = useCallback(async () => { const data = await api<Home>('/home'); setHome(data); setUser(data.user); }, []);
-  useEffect(() => { sessionStorage.setItem('experiment-view', JSON.stringify({ view, groupId, subgroupId, affectiveId, geometryId })); }, [view, groupId, subgroupId, affectiveId, geometryId]);
+  useEffect(() => { sessionStorage.setItem('experiment-view', JSON.stringify({ view, groupId, subgroupId, affectiveId, geometryId, mccbaId })); }, [view, groupId, subgroupId, affectiveId, geometryId, mccbaId]);
   useEffect(() => { if (hasSession()) { loadHome().catch(e => { clearSession(); setView('home'); setError(e.message); }).finally(() => setAuthReady(true)); } else { setView('home'); setAuthReady(true); } }, [loadHome]);
   useEffect(() => { const expired = () => { setUser(null); setHome(null); setView('home'); setError('로그인이 만료되었습니다. 다시 로그인하세요.'); }; window.addEventListener('experiment-session-expired', expired); return () => window.removeEventListener('experiment-session-expired', expired); }, []);
   const backHome = () => { loadHome().catch(e => setError(e.message)); setView('home'); };
@@ -467,7 +469,7 @@ export default function App() {
   if (!authReady) return <div className="boot">실험 플랫폼을 여는 중…</div>;
   if (!user || !home) return <Login onLogin={async () => { await loadHome(); setView('home'); }} initialError={error} />;
   return <><Header user={user} back={view === 'geometry' ? undefined : backHome} onLogout={logout} />
-    {view === 'home' && <HomeView home={home} openAccounts={entry => { setAccountEntry(entry); setView('accounts'); }} openModelingAdmin={() => setView('modelingAdmin')} openModeling={() => setView('modelingSelect')} openAffective={() => setView(user.role === 'student' ? 'affectiveSelect' : 'affectiveAdmin')} openGeometry={() => setView(user.role === 'student' ? 'geometrySelect' : 'geometryAdmin')} openResults={id => { setGroupId(id); setView('results'); }} openGeometryResults={id => { setGroupId(id); setView('geometryResults'); }} />}
+    {view === 'home' && <HomeView home={home} openAccounts={entry => { setAccountEntry(entry); setView('accounts'); }} openModelingAdmin={() => setView('modelingAdmin')} openModeling={() => setView('modelingSelect')} openAffective={() => setView(user.role === 'student' ? 'affectiveSelect' : 'affectiveAdmin')} openGeometry={() => setView(user.role === 'student' ? 'geometrySelect' : 'geometryAdmin')} openMccba={() => setView(user.role === 'student' ? 'mccbaSelect' : 'mccbaAdmin')} openResults={id => { setGroupId(id); setView('results'); }} openGeometryResults={id => { setGroupId(id); setView('geometryResults'); }} openMccbaResults={id => { setGroupId(id); setView('mccbaResults'); }} />}
     {view === 'accounts' && <AdminView key={`accounts-${accountEntry || 'groups'}`} scope="accounts" initialRole={accountEntry} back={backHome} />}
     {view === 'modelingAdmin' && <AdminView key="modelingAdmin" scope="modeling" isAdmin={user.role === 'admin'} back={backHome} />}
     {view === 'results' && <ResultsView groupId={groupId} user={user} back={backHome} openLogs={id => { setSubgroupId(id); setView('logs'); }} />}
@@ -481,5 +483,9 @@ export default function App() {
     {view === 'geometrySelect' && <GeometrySelect back={backHome} open={id => { setGeometryId(id); setView('geometry'); }} />}
     {view === 'geometry' && (geometryId ? <GeometryStudent id={geometryId} back={() => setView('geometrySelect')} /> : <GeometrySelect back={backHome} open={id => { setGeometryId(id); setView('geometry'); }} />)}
     {view === 'geometryResults' && <GeometryResults groupId={groupId} back={backHome} />}
+    {view === 'mccbaAdmin' && <MccbaEditor back={backHome} isAdmin={user.role === 'admin'} />}
+    {view === 'mccbaSelect' && <MccbaSelect back={backHome} open={id => { setMccbaId(id); setView('mccba'); }} />}
+    {view === 'mccba' && (mccbaId ? <MccbaStudent key={mccbaId} id={mccbaId} back={() => setView('mccbaSelect')} /> : <MccbaSelect back={backHome} open={id => { setMccbaId(id); setView('mccba'); }} />)}
+    {view === 'mccbaResults' && <MccbaResults groupId={groupId} back={backHome} />}
   </>;
 }

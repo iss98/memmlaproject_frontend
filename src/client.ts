@@ -105,3 +105,21 @@ export async function downloadModeling(subgroupIds: string[], problemNumbers: nu
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.blob();
 }
+
+export async function downloadMccbaExample(): Promise<Blob> {
+  const response = await authenticatedFetch('/mccba/schema-example');
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response.blob();
+}
+
+export async function mccbaAudioBlob(sessionId: string): Promise<Blob> {
+  const response = await authenticatedFetch(`/mccba/sessions/${encodeURIComponent(sessionId)}/audio`);
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response.blob();
+}
+
+export async function mccbaImageBlob(problemId: string): Promise<Blob> {
+  const response = await authenticatedFetch(`/mccba/problems/${encodeURIComponent(problemId)}/image`);
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response.blob();
+}
