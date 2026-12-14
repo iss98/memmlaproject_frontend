@@ -6,7 +6,14 @@ import { GeometryEditor, GeometryResults, GeometrySelect, GeometryStudent } from
 import { MccbaEditor, MccbaResults, MccbaSelect, MccbaStudent } from './Mccba';
 
 type Role = 'student' | 'teacher' | 'admin';
-type User = { id: string; username: string; display_name: string; role: Role; group_id?: string; group_ids?: string[] };
+const genderOptions = [
+  { value: 'female', label: '여성' },
+  { value: 'male', label: '남성' },
+  { value: 'other', label: '기타' },
+  { value: 'prefer_not_to_say', label: '응답하지 않음' },
+] as const;
+type Gender = (typeof genderOptions)[number]['value'];
+type User = { id: string; username: string; display_name: string; role: Role; group_id?: string; group_ids?: string[]; grade?: number | null; gender?: Gender | null };
 type Group = { id: string; name: string; experiment_ids: string[] };
 type Phase = { stem: string; image_url: string };
 type CatalogTask = { id: string; name: string; phases: Phase[] };
@@ -78,6 +85,72 @@ function Login({ onLogin, initialError }: { onLogin: () => Promise<void>; initia
       </form>
     </main>
   </div>;
+}
+
+const schoolGrades = Array.from({ length: 12 }, (_, index) => {
+  if (index < 6) return { value: index + 1, label: `초등학교 ${index + 1}학년` };
+  if (index < 9) return { value: index + 1, label: `중학교 ${index - 5}학년` };
+  return { value: index + 1, label: `고등학교 ${index - 8}학년` };
+});
+
+function hasGrade(user: User) {
+  return (user.role !== 'student' && user.grade === 0) || schoolGrades.some(option => option.value === user.grade);
+}
+
+function hasGender(user: User) {
+  return genderOptions.some(option => option.value === user.gender);
+}
+
+function ProfileSetup({ user, onSaved, onLogout }: { user: User; onSaved: (profile: User) => void; onLogout: () => void }) {
+  const gradeSet = hasGrade(user);
+  const genderSet = hasGender(user);
+  const [grade, setGrade] = useState(gradeSet ? String(user.grade) : '');
+  const [gender, setGender] = useState(genderSet ? user.gender || '' : '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (saving || grade === '' || gender === '') return;
+    setSaving(true);
+    setError('');
+    try {
+      const profile = await post<User>('/me/demographics', { grade: Number(grade), gender });
+      onSaved(profile);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '정보를 저장하지 못했습니다. 다시 시도하세요.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <main className="modal-backdrop profile-setup">
+    <form className="modal-card profile-form" role="dialog" aria-modal="true" aria-labelledby="profile-title" onSubmit={save}>
+      <h2 id="profile-title">학년 및 성별 입력</h2>
+      <p>계속하려면 비어 있는 사용자 정보를 입력해 주세요.</p>
+      <label>학년
+        <select autoFocus={!gradeSet} required value={grade} disabled={gradeSet || saving} onChange={e => setGrade(e.target.value)}>
+          <option value="" disabled>학년을 선택하세요</option>
+          {user.role !== 'student' && <option value="0">해당 없음</option>}
+          {schoolGrades.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
+      <label>성별
+        <select autoFocus={gradeSet} required value={gender} disabled={genderSet || saving} onChange={e => {
+          const selected = genderOptions.find(option => option.value === e.target.value);
+          if (selected) setGender(selected.value);
+        }}>
+          <option value="" disabled>성별을 선택하세요</option>
+          {genderOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
+      <ErrorLine message={error} />
+      <div className="modal-actions">
+        <button type="button" className="secondary" disabled={saving} onClick={onLogout}>로그아웃</button>
+        <button className="primary" disabled={saving || grade === '' || gender === ''}>{saving ? '저장 중…' : '저장하고 계속'}</button>
+      </div>
+    </form>
+  </main>;
 }
 
 function Header({ user, back, onLogout }: { user: User; back?: () => void; onLogout: () => void }) {
@@ -343,18 +416,50 @@ function ResultsView({ groupId, user, back, openLogs }: { groupId: string; user:
   </main>;
 }
 
+type ModelingPreference = { id: string; alias: string; student_id: string; choice?: string; voter_alias?: string; choice_alias?: string };
+type ModelingLog = { stage: number; audience: string; messages: Message[]; preferences: ModelingPreference[] };
+
 function LogsView({ subgroupId, back }: { subgroupId: string; back: () => void }) {
-  const [data, setData] = useState<{ subgroup: Subgroup; students: Record<string, string>; logs: { chat_id: string; stage: number; audience: string; messages: Message[]; preferences: { id: string; alias: string; student_id: string; created_at: string }[] }[] } | null>(null);
+  const [data, setData] = useState<{ subgroup: Subgroup; students: Record<string, string>; logs: ModelingLog[] } | null>(null);
   const [error, setError] = useState('');
   const [problem, setProblem] = useState(1);
   const [student, setStudent] = useState('group');
   useEffect(() => { api(`/modeling/${subgroupId}/logs`).then(setData).catch(e => setError(e.message)); }, [subgroupId]);
   const orderedStudentIds = [...(data?.subgroup.student_ids || [])].sort((a, b) =>
     (data?.students[a] || a).localeCompare(data?.students[b] || b, 'ko', { numeric: true }) || a.localeCompare(b));
-  const visible = data?.logs.filter(log => Math.floor(log.stage / 5) + 1 === problem && log.audience === student) || [];
+  const stages = new Map<number, { messages: Message[]; preferences: ModelingPreference[] }>();
+  for (const log of data?.logs ?? []) {
+    const selectedChat = log.audience === student;
+    if (Math.floor(log.stage / 5) + 1 !== problem || (!selectedChat && !log.preferences.length)) continue;
+    const stage = stages.get(log.stage) ?? { messages: [], preferences: [] };
+    if (selectedChat) stage.messages = log.messages;
+    stage.preferences.push(...log.preferences);
+    stages.set(log.stage, stage);
+  }
+  const voterName = (vote: ModelingPreference) => vote.voter_alias || data?.students[vote.student_id] || '참여자';
   return <main className="page"><button className="back" onClick={back}>← 그룹 결과로</button><div className="page-intro compact"><p className="section-label">대화 기록</p><h1>{data?.subgroup.name || '소그룹'}</h1><p>문제와 학생을 고르면 해당 단계의 대화가 순서대로 표시됩니다.</p></div><ErrorLine message={error} />
     <div className="log-filters"><label>문제<select value={problem} onChange={e => { const number = Number(e.target.value); setProblem(number); setStudent(number === 1 || number === 4 ? 'group' : orderedStudentIds[0] || ''); }}>{[1, 2, 3, 4].map(n => <option value={n} key={n}>{n}번 문제</option>)}</select></label><label>학생 / 대화<select value={student} onChange={e => setStudent(e.target.value)}>{problem === 1 || problem === 4 ? <option value="group">공동 대화</option> : orderedStudentIds.map((id, index) => <option value={id} key={id}>{data?.students[id] || `${index + 1}번 학생`}</option>)}</select></label></div>
-    {visible.length === 0 && <p className="empty">선택한 문제의 대화가 없습니다.</p>}{visible.map(log => <section className="panel log-panel" key={log.chat_id}><h2>{stageText(log.stage)}</h2>{log.messages.map(m => <div className="log-message" key={m.id}><div className="log-meta"><strong>{m.sender_name}</strong><time>{formatTime(m.created_at)}</time></div><p><MathText value={m.text} /></p></div>)}{log.preferences.length > 0 && <div className="preference-summary">도움이 된 참여자: {log.preferences.map(p => p.alias).join(', ')}</div>}</section>)}</main>;
+    {stages.size === 0 && <p className="empty">선택한 문제의 대화가 없습니다.</p>}
+    {[...stages].sort(([a], [b]) => a - b).map(([stage, { messages, preferences }]) => (
+      <section className="panel log-panel" key={stage}>
+        <h2>{stageText(stage)}</h2>
+        {messages.map(message => <div className="log-message" key={message.id}>
+          <div className="log-meta"><strong>{message.sender_name}</strong><time>{formatTime(message.created_at)}</time></div>
+          <p><MathText value={message.text} /></p>
+        </div>)}
+        {preferences.length > 0 && <div className="preference-summary">
+          <strong>단계별 선호도</strong>
+          <ul>
+            {preferences.sort((a, b) => voterName(a).localeCompare(voterName(b), 'ko')).map(vote => {
+              const choice = vote.choice_alias || vote.alias || '참여자';
+              const peerLabel = vote.choice === 'peer_realistic' || vote.choice === 'peer_mathematical' ? '(AI 피어)' : '';
+              return <li key={vote.id}>{voterName(vote)} 님은 {choice}{peerLabel}의 답변을 선호합니다.</li>;
+            })}
+          </ul>
+        </div>}
+      </section>
+    ))}
+  </main>;
 }
 
 function ModelingSelect({ open, back }: { open: (id: string) => void; back: () => void }) {
@@ -367,33 +472,50 @@ function ModelingSelect({ open, back }: { open: (id: string) => void; back: () =
   </main>;
 }
 
+type PendingModelingMessage = { stage: number; message: Message; priorIds: Set<string> };
+
+function includesSentMessage(state: ModelingState, pending: PendingModelingMessage) {
+  return state.stage === pending.stage && state.messages.some(message =>
+    message.is_mine && message.text === pending.message.text && !pending.priorIds.has(message.id));
+}
+
 function ModelingView({ subgroupId, back }: { subgroupId: string; back: () => void }) {
   const [state, setState] = useState<ModelingState | null>(null);
   const [history, setHistory] = useState<{ stage: number; messages: Message[] }[]>([]);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState<PendingModelingMessage | null>(null);
   const [advancing, setAdvancing] = useState(false);
   const [boundary, setBoundary] = useState<number | null>(null);
   const [preferenceOpen, setPreferenceOpen] = useState(false);
   const [choice, setChoice] = useState('');
-  const currentStage = useRef<number | null>(null);
+  const currentState = useRef<ModelingState | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const typingAt = useRef(0);
   const typingTimeout = useRef<number | null>(null);
-  const busy = sending || advancing;
+  const activePending = state && pendingMessage && pendingMessage.stage === state.stage
+    && !includesSentMessage(state, pendingMessage) ? pendingMessage.message : null;
+  const busy = sending || advancing || activePending !== null;
 
   const refresh = useCallback(async () => {
     const next = await api<ModelingState>(`/modeling/${subgroupId}/state`);
-    if (currentStage.current !== null && next.stage < currentStage.current) return;
-    currentStage.current = next.stage;
+    const current = currentState.current;
+    if (current && (next.stage < current.stage
+      || (next.stage === current.stage && next.messages.length < current.messages.length))) return current;
+    currentState.current = next;
     if (next.stage > 0 && next.stage < 20 && next.stage % 5 === 0 && !sessionStorage.getItem(`boundary-${subgroupId}-${next.stage}`)) setBoundary(next.stage);
     setState(next);
+    setPendingMessage(pending =>
+      pending && (next.stage !== pending.stage || includesSentMessage(next, pending)) ? null : pending);
+    return next;
   }, [subgroupId]);
   useEffect(() => { refresh().catch(e => setError(e.message)); const timer = window.setInterval(() => refresh().catch(e => setError(e.message)), 2000); return () => window.clearInterval(timer); }, [refresh]);
   useEffect(() => { if (state?.stage === undefined) return; let active = true; setHistory([]); api<{ stage: number; messages: Message[] }[]>(`/modeling/${subgroupId}/history`).then(items => { if (active) setHistory(items); }).catch(e => { if (active) setError(e.message); }); return () => { active = false; }; }, [subgroupId, state?.stage]);
-  useEffect(() => { if (messagesRef.current) messagesRef.current.scrollTop = messagesRef.current.scrollHeight; }, [state?.messages.length, state?.stage, state?.typing.length]);
+  useEffect(() => {
+    if (messagesRef.current) messagesRef.current.scrollTop = messagesRef.current.scrollHeight;
+  }, [state?.messages.length, state?.stage, state?.typing.length, activePending]);
   useEffect(() => () => { if (typingTimeout.current) window.clearTimeout(typingTimeout.current); }, []);
 
   function typing(active: boolean) {
@@ -409,11 +531,45 @@ function ModelingView({ subgroupId, back }: { subgroupId: string; back: () => vo
     typingTimeout.current = window.setTimeout(() => typing(false), 4500);
   }
   async function send(event: FormEvent) {
-    event.preventDefault(); if (!state || !text.trim() || state.ready || busy) return;
-    setSending(true); setError(''); typing(false);
-    try { await post(`/modeling/${subgroupId}/messages`, { stage: state.stage, text: text.trim() }); setText(''); await refresh(); }
-    catch (e) { setError((e as Error).message); }
-    finally { setSending(false); window.requestAnimationFrame(() => textareaRef.current?.focus()); }
+    event.preventDefault();
+    const draft = text;
+    const content = draft.trim();
+    if (!state || !content || state.ready || busy) return;
+
+    const pending: PendingModelingMessage = {
+      stage: state.stage,
+      message: {
+        id: 'pending-message',
+        sender_name: state.own_candidate,
+        text: content,
+        created_at: new Date().toISOString(),
+        is_mine: true,
+      },
+      priorIds: new Set(state.messages.map(message => message.id)),
+    };
+    setPendingMessage(pending);
+    setText('');
+    setSending(true);
+    setError('');
+    typing(false);
+
+    let posted = false;
+    try {
+      await post(`/modeling/${subgroupId}/messages`, { stage: pending.stage, text: content });
+      posted = true;
+      await refresh();
+    } catch (e) {
+      if (!posted) {
+        const latest = await refresh().catch(() => currentState.current);
+        if (latest && includesSentMessage(latest, pending)) return;
+        setPendingMessage(null);
+        if (latest?.stage === pending.stage) setText(draft);
+      }
+      setError((e as Error).message);
+    } finally {
+      setSending(false);
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
   }
   async function ready() {
     if (!state || !choice || busy) return;
@@ -430,14 +586,28 @@ function ModelingView({ subgroupId, back }: { subgroupId: string; back: () => vo
 
   const phase = state.study_set.phases[state.stage];
   const shared = state.stage < 5 || state.stage >= 15;
+  const messages = activePending ? [...state.messages, activePending] : state.messages;
+  const previousHistory = history.filter(part =>
+    part.stage < state.stage && Math.floor(part.stage / 5) === Math.floor(state.stage / 5));
   return <main className="modeling-page"><div className="modeling-top"><button className="back" onClick={back}>← 모델링 선택</button><div><strong>수학적 모델링</strong><span>{state.study_set.name} · {state.subgroup.name}</span></div><span className="stage-label">{stageText(state.stage)}</span></div>
     <div className="progress" aria-label="실험 진행 상황">{[0, 1, 2, 3].map(q => <div className={Math.floor(state.stage / 5) === q ? 'current' : Math.floor(state.stage / 5) > q ? 'done' : ''} key={q}><span>{q + 1}번 문제</span><small>{Math.floor(state.stage / 5) === q ? `${state.stage % 5 + 1}/5 단계` : Math.floor(state.stage / 5) > q ? '완료' : '대기'}</small></div>)}</div>
     <div className="workbench"><section className="problem-pane"><div className="pane-heading"><span>문제</span><strong>{stageText(state.stage)}</strong></div><div className="problem-body"><p className="conversation-type">{shared ? '소그룹 공동 활동' : '친구와 함께하는 활동'}</p><h1>{Math.floor(state.stage / 5) + 1}번 문제</h1><div className="stem"><MathText value={phase?.stem || '관리자가 이 단계의 문제를 입력하지 않았습니다.'} /></div>{phase?.image_url && <ProtectedImage assetId={phase.image_url} alt={`${stageText(state.stage)} 문제 자료`} />}</div>
-      <div className="prior-history"><strong>이 문제의 이전 대화</strong><div>{history.length === 0 ? <p className="hint">이전 단계의 대화가 없습니다.</p> : history.map((part, index) => <div className="history-stage" key={part.stage}>{index > 0 && <div className="history-divider">────</div>}{part.messages.map(m => <p key={m.id}><b>{m.sender_name}</b> <MathText value={m.text} /></p>)}</div>)}</div></div>
+      <div className="prior-history">
+        <h2>이 문제의 이전 대화</h2>
+        <div>
+          {previousHistory.length === 0 ? <p className="hint">이전 단계의 대화가 없습니다.</p> : previousHistory.map(part => (
+            <section className="history-stage" key={part.stage}>
+              <h3>{stageText(part.stage)}</h3>
+              {part.messages.length === 0 ? <p className="hint">이 단계의 대화가 없습니다.</p>
+                : part.messages.map(message => <p key={message.id}><b>{message.sender_name}</b> <MathText value={message.text} /></p>)}
+            </section>
+          ))}
+        </div>
+      </div>
     </section>
-      <section className="chat-pane"><div className="pane-heading"><span>대화</span><strong>참여자 3명</strong></div><div className="messages" ref={messagesRef} aria-live="polite">{state.messages.length === 0 && <p className="chat-empty">문제를 읽고 첫 생각을 나눠보세요.</p>}{state.messages.map(message => <div className={`message ${message.is_mine ? 'mine' : ''}`} key={message.id}><span>{message.sender_name}{message.is_mine ? ' (나)' : ''} · {formatTime(message.created_at)}</span><p><MathText value={message.text} /></p></div>)}</div>
+      <section className="chat-pane"><div className="pane-heading"><span>대화</span><strong>참여자 3명</strong></div><div className="messages" ref={messagesRef} aria-live="polite">{messages.length === 0 && <p className="chat-empty">문제를 읽고 첫 생각을 나눠보세요.</p>}{messages.map(message => <div className={`message ${message.is_mine ? 'mine' : ''}`} key={message.id}><span>{message.sender_name}{message.is_mine ? ' (나)' : ''} · {formatTime(message.created_at)}</span><p><MathText value={message.text} /></p></div>)}</div>
         {(state.typing?.length > 0 || sending) && <div className="typing-indicator" role="status"><span className="waiting-pulse" aria-hidden="true" />채팅 작성 중…</div>}
-        {state.ready ? <div className="waiting" role="status"><span className="waiting-pulse" />다른 친구가 넘어갈지 결정하고 있습니다.</div> : <form className="chat-form" onSubmit={send}><textarea ref={textareaRef} rows={2} aria-label="대화 입력" placeholder="생각을 입력하세요 · Shift+Enter로 줄바꿈" value={text} onChange={e => changeText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} disabled={busy} /><button disabled={busy || !text.trim()}>보내기</button></form>}
+        {state.ready ? <div className="waiting" role="status"><span className="waiting-pulse" />{shared || state.stage === 14 ? '다른 친구가 넘어갈지 결정하고 있습니다.' : '다음 단계로 이동하고 있습니다.'}</div> : <form className="chat-form" onSubmit={send}><textarea ref={textareaRef} rows={2} aria-label="대화 입력" placeholder="생각을 입력하세요 · Shift+Enter로 줄바꿈" value={text} onChange={e => changeText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} disabled={busy} /><button disabled={busy || !text.trim()}>보내기</button></form>}
         <div className="chat-actions"><ErrorLine message={error} /><button className="primary" onClick={() => { setChoice(state.preference || ''); setPreferenceOpen(true); }} disabled={state.ready || busy}>다음 단계로 넘어가기</button></div>
       </section></div>
     {boundary !== null && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="다음 문제 안내"><div className="modal-card"><p className="section-label">문제 전환</p><h2>{Math.floor(boundary / 5)}번 문제를 마쳤습니다.</h2><p>이제 {Math.floor(boundary / 5) + 1}번 문제를 시작합니다.</p><button className="primary" onClick={() => { sessionStorage.setItem(`boundary-${subgroupId}-${boundary}`, 'seen'); setBoundary(null); }}>다음 문제 시작하기</button></div></div>}
@@ -468,6 +638,12 @@ export default function App() {
 
   if (!authReady) return <div className="boot">실험 플랫폼을 여는 중…</div>;
   if (!user || !home) return <Login onLogin={async () => { await loadHome(); setView('home'); }} initialError={error} />;
+  if (!hasGrade(user) || !hasGender(user)) {
+    return <ProfileSetup key={user.id} user={user} onLogout={logout} onSaved={profile => {
+      setUser(profile);
+      setHome(current => current ? { ...current, user: profile } : current);
+    }} />;
+  }
   return <><Header user={user} back={view === 'geometry' ? undefined : backHome} onLogout={logout} />
     {view === 'home' && <HomeView home={home} openAccounts={entry => { setAccountEntry(entry); setView('accounts'); }} openModelingAdmin={() => setView('modelingAdmin')} openModeling={() => setView('modelingSelect')} openAffective={() => setView(user.role === 'student' ? 'affectiveSelect' : 'affectiveAdmin')} openGeometry={() => setView(user.role === 'student' ? 'geometrySelect' : 'geometryAdmin')} openMccba={() => setView(user.role === 'student' ? 'mccbaSelect' : 'mccbaAdmin')} openResults={id => { setGroupId(id); setView('results'); }} openGeometryResults={id => { setGroupId(id); setView('geometryResults'); }} openMccbaResults={id => { setGroupId(id); setView('mccbaResults'); }} />}
     {view === 'accounts' && <AdminView key={`accounts-${accountEntry || 'groups'}`} scope="accounts" initialRole={accountEntry} back={backHome} />}

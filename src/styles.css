@@ -24,8 +24,10 @@
 .modeling-choice{display:grid;gap:12px;text-align:left;padding:24px;border:1px solid #bfd5e5;border-radius:13px;background:#fff;color:#183143}
 .modeling-choice:hover{border-color:#397fb0;background:#f3f9fc}.modeling-choice strong{font-size:1.18rem}.modeling-choice span{color:#637d8e}
 .problem-pane .problem-body{flex:1;min-height:0}.prior-history{height:34%;min-height:155px;display:flex;flex-direction:column;border-top:2px solid #bfd5e5;background:#f9fcfe}
-.prior-history>strong{padding:11px 20px;border-bottom:1px solid #dbe6ed;font-size:.9rem;color:#275d83}.prior-history>div{overflow:auto;padding:11px 20px}
-.history-stage p{margin:0 0 9px;white-space:pre-wrap;font-size:.88rem;line-height:1.55}.history-stage b{color:#2d6b95}.history-divider{text-align:center;color:#95adbb;margin:9px 0}
+.prior-history>h2{margin:0;padding:11px 20px;border-bottom:1px solid #dbe6ed;font-size:.9rem;color:#275d83}.prior-history>div{overflow:auto;padding:11px 20px}
+.history-stage+.history-stage{border-top:1px solid #dbe6ed;margin-top:11px;padding-top:11px}
+.history-stage h3{margin:0 0 8px;font-size:.84rem;color:#275d83}
+.history-stage p{margin:0 0 9px;white-space:pre-wrap;font-size:.88rem;line-height:1.55}.history-stage b{color:#2d6b95}
 .chat-form textarea{flex:1;min-width:0;max-height:150px;resize:vertical}.chat-form button{align-self:stretch;min-width:72px}.typing-indicator{display:flex;align-items:center;gap:9px;padding:8px 20px;color:#315f7e;font-size:.88rem}
 .modal-backdrop{position:fixed;z-index:20;inset:0;background:rgba(15,39,59,.54);display:grid;place-items:center;padding:18px}.modal-card{width:min(100%,480px);background:#fff;border-radius:16px;padding:30px;box-shadow:0 18px 55px rgba(7,30,46,.23)}.modal-card h2{font-size:1.45rem}.modal-card p{color:#526c7d}.modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}.preference-options{display:grid;gap:13px;padding:15px;background:#f2f7fa;border-radius:10px}
 .log-filters{display:flex;gap:14px;max-width:700px;margin:0 0 18px}.log-filters label{flex:1}.log-panel{max-width:900px}.log-panel .log-message{padding:15px 12px;border-bottom:2px solid #cfdee7}.log-panel .log-message:nth-of-type(even){background:#f7fafc}.log-meta{display:flex;justify-content:space-between;gap:16px}.log-meta time{font-size:.78rem;color:#78909b}.preference-summary{padding:13px 12px;color:#28618a;font-size:.87rem}.export-panel{margin-top:18px}.export-choices{display:grid;grid-template-columns:2fr 1fr;gap:18px;margin:15px 0 22px}.export-choices fieldset{display:grid;align-content:start;gap:9px}
@@ -61,3 +63,8 @@
 @media(max-width:700px){.mccba-hint-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}.mccba-result-row,.mccba-select-row{align-items:flex-start;flex-direction:column}.mccba-turns p{max-width:95%}}
 .mccba-problem-image{display:block;max-width:100%;max-height:420px;object-fit:contain;margin:18px 0 24px;border-radius:9px}.mccba-problem-row{display:grid;gap:10px}.mccba-problem-row label{max-width:420px}.mccba-voice-check{max-width:760px}.mccba-voice-check blockquote{margin:20px 0;padding:20px 24px;border-left:4px solid #38897e;background:#edf7f4;font-size:1.22rem;font-weight:700}.mccba-voice-result{display:grid;gap:10px;margin-top:22px;padding:18px;background:#f2f8fa;border:1px solid #d7e7eb;border-radius:10px}.mccba-voice-result p{margin:0}.mccba-voice-result button{justify-self:start}.mccba-audio{display:grid;gap:10px;margin:16px 0}.mccba-audio button{justify-self:start}.mccba-audio audio,.mccba-voice-result audio{width:min(100%,540px)}.mccba-transcript{padding:15px 18px;margin:15px 0;background:#f5f9fb;border:1px solid #dce8ed;border-radius:10px}.mccba-transcript p{white-space:pre-wrap;margin:10px 0 0}.mccba-page .katex-display{overflow-x:auto;overflow-y:hidden}
 @media(max-width:620px){.geometry-paper{padding:5px}.geometry-sheet,.geometry-sheet-content{min-height:650px}.geometry-sheet-content{padding:20px}.geometry-solve-head{align-items:flex-start;flex-direction:column}.geometry-tools{margin-bottom:12px}}
+
+.profile-setup{overflow:auto}
+.profile-form{display:grid;gap:14px}
+.profile-form h2,.profile-form p,.profile-form .modal-actions{margin:0}
+.profile-form select{width:100%}
