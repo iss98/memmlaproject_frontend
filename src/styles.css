@@ -72,3 +72,21 @@
 .geometry-scaffold-row{border-top:1px solid #c6d9df;padding:16px 0;margin-top:16px}
 .geometry-scaffold-editor .geometry-problem-image{max-height:360px;object-fit:contain}
 .geometry-help .geometry-problem-image{width:100%;height:auto;object-fit:contain;margin:12px 0}
+.mccba-interview-page{max-width:1480px}
+.mccba-interview-workspace{display:grid;grid-template-columns:minmax(320px,.95fr) minmax(400px,1.15fr);gap:20px;height:max(650px,calc(100dvh - 240px))}
+.mccba-interview-reference{display:grid;grid-template-rows:minmax(0,1fr) minmax(0,1fr);gap:18px;min-height:0;min-width:0}
+.mccba-interview-workspace .panel{margin:0;min-width:0;min-height:0}
+.mccba-reference-problem,.mccba-reference-transcript{display:flex;flex-direction:column;overflow:hidden}
+.mccba-reference-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:8px;scrollbar-gutter:stable}
+.mccba-reference-problem .mccba-stem{font-size:1rem;line-height:1.8;margin:8px 0 14px}
+.mccba-reference-problem .mccba-problem-image{max-height:300px;margin:12px auto}
+.mccba-reference-transcript>.hint{margin:0 0 10px}
+.mccba-reference-transcript .mccba-audio{flex-shrink:0;margin:10px 0 0}
+.mccba-transcript-segment{line-height:1.8;white-space:pre-wrap;margin:0 0 12px;padding-bottom:12px;border-bottom:1px solid #dce8ed}
+.mccba-interview-workspace .mccba-interview{display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden}
+.mccba-interview-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #dce8ed;padding-bottom:12px}
+.mccba-interview-heading h2{margin:0}.mccba-interview-heading span{font-size:.85rem;color:#627e8d;white-space:nowrap}
+.mccba-conversation{display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-right:8px;align-items:flex-start}
+.mccba-conversation p{flex-shrink:0}.mccba-conversation p.student{align-self:flex-end}
+.mccba-interview-submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+@media(max-width:900px){.mccba-interview-workspace{height:auto;grid-template-columns:1fr}.mccba-interview-reference{grid-template-rows:auto auto}.mccba-reference-scroll{max-height:36dvh}.mccba-interview-workspace .mccba-interview{min-height:580px}.mccba-conversation{min-height:240px;max-height:55dvh}}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, downloadMccbaExample, mccbaAudioBlob, mccbaImageBlob, post } from './client';
 import { MathText } from './MathText';
 
@@ -10,7 +10,8 @@ type Question = { id: string; order: number; factor: string; text: string; statu
 type Turn = { id: string; question_id: string; role: 'assistant' | 'student'; text: string; kind: string };
 type Rating = { factor: string; factor_score: number | null; coverage: string };
 type VoiceCheckResult = { expected_text: string; transcript: string; normalized_match: boolean; completed_at: string };
-type Session = { id: string; problem_id: string; state: string; execution_mode: string; started_at?: string; deadline_at?: string; problem?: { title: string; stem: string; stem_math?: string }; audio_check?: VoiceCheckResult; audio_available?: boolean; transcript_segments: Segment[]; questions: Question[]; interview_turns: Turn[]; current_question_index: number; factor_ratings: Rating[]; item_ratings: Array<{ question_id: string; score: number | null; reason: string }> };
+type GenerationStep = { step: string; provider: string; model?: string; llm_called: boolean; duration_ms: number; created_at: string; grounded?: boolean; evidence_segment_id?: string; evidence_quote?: string };
+type Session = { id: string; problem_id: string; state: string; execution_mode: string; started_at?: string; deadline_at?: string; problem?: { title: string; stem: string; stem_math?: string }; audio_check?: VoiceCheckResult; audio_available?: boolean; transcript_segments: Segment[]; questions: Question[]; interview_turns: Turn[]; current_question_index: number; factor_ratings: Rating[]; item_ratings: Array<{ question_id: string; score: number | null; reason: string }>; interview_generation_history?: GenerationStep[] };
 type Hint = { number: number; text: string; clicked_at: string; seconds_from_start: number };
 type ResultData = { students: Array<{ id: string; name: string }>; sessions: Array<Session & { student_id: string; group_id: string; finished_at?: string }>; hint_events: Array<{ id: string; session_id: string; student_id: string; problem_id: string; hint_number: number; clicked_at: string; seconds_from_start?: number }> };
 
@@ -48,6 +49,38 @@ function StoredAudio({ sessionId, available }: { sessionId: string; available?: 
     catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   return <div className="mccba-audio">{!url && <button className="secondary" disabled={busy} onClick={() => void load()}>{busy ? '녹음을 불러오는 중…' : '녹음 듣기'}</button>}{url && <audio controls src={url} aria-label="저장된 문제 풀이 녹음" />}{error && <p className="error" role="alert">{error}</p>}</div>;
+}
+
+function InterviewWorkspace({ session, problemId, answer, busy, setAnswer, submitAnswer }: {
+  session: Session; problemId: string; answer: string; busy: boolean;
+  setAnswer: (value: string) => void; submitAnswer: (event: FormEvent) => void;
+}) {
+  const conversation = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const pane = conversation.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [session.interview_turns.length, busy]);
+  return <div className="mccba-interview-workspace">
+    <aside className="mccba-interview-reference" aria-label="풀이한 문제와 내 풀이 기록">
+      <section className="panel mccba-reference-problem" aria-labelledby="mccba-reference-heading">
+        <h2 id="mccba-reference-heading">풀이한 문제</h2>
+        <div className="mccba-reference-scroll"><div className="mccba-stem"><MathText value={session.problem?.stem_math || session.problem?.stem || ''} /></div><ProblemImage problemId={problemId} /></div>
+      </section>
+      <section className="panel mccba-reference-transcript" aria-labelledby="mccba-transcript-heading">
+        <h2 id="mccba-transcript-heading">내 풀이 전사</h2>
+        <p className="hint">문제를 풀며 말한 내용입니다. 그때의 생각을 떠올리는 데 참고하세요.</p>
+        <div className="mccba-reference-scroll">{session.transcript_segments.length
+          ? session.transcript_segments.map(item => <p className="mccba-transcript-segment" key={item.id}><MathText value={item.text} /></p>)
+          : <p className="hint">저장된 전사가 없습니다.</p>}</div>
+        <StoredAudio sessionId={session.id} available={session.audio_available} />
+      </section>
+    </aside>
+    <section className="panel mccba-interview" aria-labelledby="mccba-interview-heading">
+      <header className="mccba-interview-heading"><h2 id="mccba-interview-heading">회고 대화</h2><span>질문 {session.current_question_index + 1} / {session.questions.length}</span></header>
+      <div className="mccba-turns mccba-conversation" ref={conversation} role="log" aria-label="회고 대화 내용" aria-live="polite" aria-relevant="additions text">{session.interview_turns.map(turn => <p className={turn.role === 'student' ? 'student' : 'assistant'} key={turn.id}><strong>{turn.role === 'student' ? '나' : '질문'}</strong><MathText value={turn.text} /></p>)}</div>
+      <form onSubmit={submitAnswer}><label>답변<textarea required rows={4} value={answer} disabled={busy} onChange={e => setAnswer(e.target.value)} /></label><div className="mccba-interview-submit"><button className="primary" disabled={busy || !answer.trim()}>{busy ? '답변을 확인하는 중…' : '답변 보내기'}</button>{busy && <span className="hint" role="status">다음 질문을 준비하고 있습니다.</span>}</div></form>
+    </section>
+  </div>;
 }
 
 export function MccbaEditor({ back, isAdmin }: { back: () => void; isAdmin: boolean }) {
@@ -286,19 +319,19 @@ export function MccbaStudent({ id, back }: { id: string; back: () => void }) {
     catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   const activeQuestion = session?.questions[session.current_question_index];
-  const currentTurns = session?.interview_turns.filter(turn => turn.question_id === activeQuestion?.id) || [];
-  return <main className="page mccba-page"><button className="back" onClick={back}>← 문제 목록으로</button>
-    <div className="page-intro compact"><p className="section-label">문제풀이대화</p><h1>{session?.problem?.title || '문제 풀이 준비'}</h1><p>녹음과 풀이 내용을 저장한 뒤 회고 대화를 진행합니다.</p></div>
+  const interviewing = session?.state === 'interviewing';
+  return <main className={`page mccba-page ${interviewing ? 'mccba-interview-page' : ''}`}><button className="back" disabled={busy} onClick={back}>← 문제 목록으로</button>
+    <div className="page-intro compact"><p className="section-label">문제풀이대화</p><h1>{session?.problem?.title || '문제 풀이 준비'}</h1><p>{interviewing ? '내 풀이를 보며 그때의 생각과 판단을 이야기해 주세요.' : '녹음과 풀이 내용을 저장한 뒤 회고 대화를 진행합니다.'}</p></div>
     {error && <p className="error" role="alert">{error}</p>}{note && <p className="success" role="status">{note}</p>}
     {loadingSession && <section className="panel">진행 기록을 불러오는 중…</section>}
     {!loadingSession && !session && <VoiceCheck problemId={id} onComplete={setSession} />}
     {session && ['audio_check', 'recording'].includes(session.state) && !connected && !recorded && <section className="panel mccba-start"><h2>본 문제 녹음 연결</h2><p>목소리 테스트를 마쳤습니다. 마이크가 연결되면 문제를 보여 주고 15분 풀이 시간이 시작됩니다. 재접속했다면 처음 시작한 시각을 기준으로 남은 시간이 계산됩니다.</p>{session.audio_check && <p className="hint">테스트 전사: <MathText value={session.audio_check.transcript} /></p>}<button className="primary" disabled={busy || (session.state === 'recording' && remaining === 0)} onClick={() => void startRecording()}>{busy ? '연결 중…' : '마이크 연결하고 문제 보기'}</button>{session.state === 'recording' && remaining === 0 && <button className="secondary" onClick={() => setRecorded(true)}>풀이 시간 종료 · 기록 확정</button>}</section>}
     {session?.state === 'recording' && connected && <><div className="mccba-solve-head"><span className="mccba-recording">● 녹음 중</span><strong>남은 시간 {clockText}</strong></div><section className="panel mccba-problem"><h2><MathText value={session.problem?.title || ''} /></h2><div className="mccba-stem"><MathText value={session.problem?.stem_math || session.problem?.stem || ''} /></div><ProblemImage problemId={id} /><div className="mccba-hint-buttons">{[1, 2, 3, 4].map(number => <button key={number} className="secondary" disabled={remaining === 0} onClick={() => void reveal(number)}>힌트 {number} 보기</button>)}</div>{hints.map((hint, index) => <div className="mccba-hint" key={`${hint.number}-${index}`}><strong>힌트 {hint.number} · {Math.floor(hint.seconds_from_start / 60)}분 {Math.floor(hint.seconds_from_start % 60)}초</strong><div><MathText value={hint.text} /></div></div>)}</section><section className="panel"><h2>음성 풀이 기록</h2><p className="hint">녹음된 음성은 완료 후 저장됩니다. 생각나는 내용을 소리 내어 말해 주세요.</p>{segments.length > 0 && <div className="mccba-transcript"><strong>전사된 내용</strong>{segments.map(item => <p key={item.id}><MathText value={item.text} /></p>)}</div>}<button className="primary" onClick={() => void stopRecording()}>풀이 완료</button></section></>}
     {session?.state === 'recording' && recorded && <section className="panel"><h2>풀이 기록 확정</h2><p>음성 녹음을 저장하고 전사문을 확정합니다.</p>{audioBlob && <div className="mccba-audio"><strong>방금 녹음한 음성</strong><LocalAudio blob={audioBlob} /></div>}{segments.length > 0 ? <div className="mccba-transcript"><strong>실시간 전사 {segments.length}개 구간</strong>{segments.map(item => <p key={item.id}><MathText value={item.text} /></p>)}</div> : <label>전사문 직접 입력<textarea rows={7} value={manualTranscript} onChange={e => setManualTranscript(e.target.value)} placeholder="녹음에서 말한 풀이 내용을 가능한 그대로 입력하세요." /></label>}<button className="primary" disabled={busy || (!audioBlob && !segments.length && !manualTranscript.trim())} onClick={() => void finalize()}>{busy ? '저장 중…' : '녹음과 전사 확정하기'}</button></section>}
-    {session && !['audio_check', 'recording'].includes(session.state) && <section className="panel"><h2>저장된 풀이 기록</h2><StoredAudio sessionId={session.id} available={session.audio_available} /><h3>풀이 전사</h3>{session.transcript_segments?.length ? <div className="mccba-transcript">{session.transcript_segments.map(item => <p key={item.id}><MathText value={item.text} /></p>)}</div> : <p className="hint">저장된 전사가 없습니다.</p>}</section>}
+    {session && !['audio_check', 'recording', 'interviewing'].includes(session.state) && <section className="panel"><h2>저장된 풀이 기록</h2><StoredAudio sessionId={session.id} available={session.audio_available} /><h3>풀이 전사</h3>{session.transcript_segments?.length ? <div className="mccba-transcript">{session.transcript_segments.map(item => <p key={item.id}><MathText value={item.text} /></p>)}</div> : <p className="hint">저장된 전사가 없습니다.</p>}</section>}
     {session?.state === 'transcript_ready' && <section className="panel"><h2>풀이를 마쳤습니다</h2><p>이제 방금 풀이한 과정을 되짚는 질문을 준비합니다.</p><button className="primary" disabled={busy} onClick={() => void advance('/interview/prepare')}>{busy ? '준비 중…' : '회고 질문 준비하기'}</button></section>}
     {session?.state === 'questions_ready' && <section className="panel"><h2>회고 대화 준비 완료</h2><p>풀이 중 생각과 판단을 묻는 7개 질문에 답해 주세요.</p><button className="primary" disabled={busy} onClick={() => void advance('/interview/start')}>대화 시작하기</button></section>}
-    {session?.state === 'interviewing' && activeQuestion && <section className="panel mccba-interview"><p className="section-label">질문 {session.current_question_index + 1} / {session.questions.length} · {factorNames[activeQuestion.factor]}</p><h2><MathText value={activeQuestion.text} /></h2><div className="mccba-turns">{currentTurns.map(turn => <p className={turn.role === 'student' ? 'student' : 'assistant'} key={turn.id}><strong>{turn.role === 'student' ? '나' : '질문'}</strong><MathText value={turn.text} /></p>)}</div><form onSubmit={submitAnswer}><label>답변<textarea required rows={5} value={answer} onChange={e => setAnswer(e.target.value)} /></label><button className="primary" disabled={busy || !answer.trim()}>{busy ? '전송 중…' : '답변 보내기'}</button></form></section>}
+    {interviewing && session && activeQuestion && <InterviewWorkspace session={session} problemId={id} answer={answer} busy={busy} setAnswer={setAnswer} submitAnswer={submitAnswer} />}
     {session?.state === 'interview_done' && <section className="panel"><h2>대화를 마쳤습니다</h2><p>대화와 풀이 전사를 바탕으로 영역별 결과를 정리합니다.</p><button className="primary" disabled={busy} onClick={() => void advance('/interview/rate')}>{busy ? '정리 중…' : '결과 보기'}</button></section>}
     {session?.state === 'results_ready' && <section className="panel"><h2>문제풀이대화 완료</h2>{session.execution_mode === 'demo' && <p className="hint">현재 결과는 데모 규칙으로 생성되었습니다.</p>}<div className="mccba-ratings">{session.factor_ratings.map(item => <div key={item.factor}><strong>{factorNames[item.factor]}</strong><span>{item.factor_score === null ? '평정 불가' : `${item.factor_score} / 5`}</span></div>)}</div></section>}
   </main>;
@@ -317,6 +350,7 @@ export function MccbaResults({ groupId, back }: { groupId: string; back: () => v
       <h3>녹음</h3><StoredAudio key={session.id} sessionId={session.id} available={session.audio_available} />
       <h3>풀이 전사</h3>{session.transcript_segments?.map(item => <p key={item.id}><MathText value={item.text} /></p>)}{!session.transcript_segments?.length && <p className="hint">전사 기록 없음</p>}
       <h3>회고 대화</h3>{session.interview_turns?.map(item => <p key={item.id}><strong>{item.role === 'student' ? '학생' : '질문'} · </strong><MathText value={item.text} /></p>)}{!session.interview_turns?.length && <p className="hint">대화 기록 없음</p>}
+      {!!session.interview_generation_history?.length && <details><summary>질문 생성·모델 실행 기록</summary>{session.interview_generation_history.map((item, index) => <div className="mccba-generation-record" key={index}><p>{({ prepare_interview: '회고 질문 준비', answer_sufficiency: '답변 확인', final_followup: '마지막 후속 질문', next_question_selection: '다음 질문 선택', rate_interview: '평정' } as Record<string, string>)[item.step] || item.step} · {item.llm_called ? `${item.provider} / ${item.model}` : '데모 규칙 · LLM 호출 없음'} · {(item.duration_ms / 1000).toFixed(2)}초</p>{item.evidence_quote && <p>근거 전사 ({item.evidence_segment_id}): <MathText value={item.evidence_quote} /></p>}{item.grounded === false && <p className="hint">풀이 전사에서 확인할 근거가 없어 인터뷰 답변을 바탕으로 질문했습니다.</p>}</div>)}</details>}
       <h3>평정</h3>{session.execution_mode === 'demo' && <p className="hint">데모 규칙 결과</p>}{session.factor_ratings?.map(item => <p key={item.factor}>{factorNames[item.factor]}: {item.factor_score === null ? '평정 불가' : `${item.factor_score} / 5`}</p>)}{!session.factor_ratings?.length && <p className="hint">평정 기록 없음</p>}
     </section>}
   </main>;
