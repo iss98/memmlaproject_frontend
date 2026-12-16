@@ -68,3 +68,7 @@
 .profile-form{display:grid;gap:14px}
 .profile-form h2,.profile-form p,.profile-form .modal-actions{margin:0}
 .profile-form select{width:100%}
+.geometry-correct-box{border-color:#178445;background:rgba(23,132,69,.09)}
+.geometry-scaffold-row{border-top:1px solid #c6d9df;padding:16px 0;margin-top:16px}
+.geometry-scaffold-editor .geometry-problem-image{max-height:360px;object-fit:contain}
+.geometry-help .geometry-problem-image{width:100%;height:auto;object-fit:contain;margin:12px 0}

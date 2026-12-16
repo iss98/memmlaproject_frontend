@@ -5,7 +5,9 @@ import { MathText } from './MathText';
 type Group = { id: string; name: string };
 type CatalogItem = { id: string; name: string; description: string };
 type Difficulty = 'easy' | 'medium' | 'difficult';
-type Problem = { id: string; stem: string; solution: string; answer: string; scaffolding: string; cognitive_attribute_ids?: string[]; misconception_ids?: string[]; cognitive_attribute?: string; misconception?: string; difficulty: string; image_url: string };
+type SolutionStep = { step_id: string; student_action: string; justification: string };
+type ScaffoldHint = { hint_id: string; step_id: string; question_level: string; question: string; image: string };
+type Problem = { title?: string; course?: string; steps?: SolutionStep[]; hints?: ScaffoldHint[]; target_cognitive_element_ids?: string[]; target_misconception_ids?: string[]; source_metadata?: Record<string, unknown>; id: string; stem: string; solution: string; answer: string; scaffolding: string; cognitive_attribute_ids?: string[]; misconception_ids?: string[]; cognitive_attribute?: string; misconception?: string; difficulty: string; image_url: string };
 type ProblemDraft = Omit<Problem, 'id' | 'cognitive_attribute' | 'misconception' | 'difficulty' | 'cognitive_attribute_ids' | 'misconception_ids'> & { difficulty: Difficulty | ''; cognitive_attribute_ids: string[]; misconception_ids: string[] };
 type StudySet = { id: string; name: string; kind: 'formative' | 'summative'; problem_ids: string[]; group_ids: string[]; has_attempts?: boolean; can_edit?: boolean };
 type StudentProblem = Pick<Problem, 'id' | 'stem' | 'image_url'> & { answer: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: 1 | 2 | 3 | 4; help?: Help | null };
@@ -14,32 +16,72 @@ type Point = { x: number; y: number; t: number };
 type Brush = 'pen' | 'highlighter';
 type InkStyle = { brush: Brush; color: string; stroke_width: number };
 type InkEvent = { id: string; type: 'stroke' | 'erase'; area: 'worksheet'; points: Point[]; stroke_id?: string | null; started_at: string; ended_at: string; received_at?: string } & Partial<InkStyle>;
-type Help = { id: string; kind: string; message: string; provided_at: string; status?: string; boxes?: { id: string; bbox: number[] }[]; transcriptions?: { chunk_id: string; text: string; uncertain: boolean }[] };
+type Help = { id: string; kind: string; message: string; provided_at: string; status?: string; boxes?: { id: string; bbox: number[]; tone?: 'correct' | 'error' }[]; image_url?: string; current_step_id?: string; selected_hint_id?: string; hint_step_id?: string; submitted_at?: string; answer?: string; transcriptions?: { chunk_id: string; text: string; uncertain: boolean }[] };
 type EditorData = { groups: Group[]; problems: Problem[]; sets: StudySet[]; attributes: CatalogItem[]; misconceptions: CatalogItem[] };
 type Attempt = { id: string; student_id: string; set_id: string; problem_id: string; answer?: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: number; help_kind?: string; help_received_at?: string; last_activity_at?: string; help_count?: number };
 type ScaffoldAllocation = { set_id: string; student_id: string; problem_id: string; kind: string };
 type InkChunk = { id: string; stroke_ids: string[]; bbox: [number, number, number, number]; started_at: string; ended_at: string; gap_ms: number | null; box_distance: number | null };
 type GeometryDetail = { attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[]; chunks: InkChunk[]; chunk_rules: { idle_ms: number; box_gap: number } };
-const scaffoldLabel: Record<string, string> = { fixed: '정해진 도움 문구', hint: '손글씨 기반 힌트', box: '오류 위치 표시', error: '오류 짧게 지적' };
+const scaffoldLabel: Record<string, string> = { feedback: '인공지능에게 피드백 받기', question: '질문형 스캐폴딩', image: '이미지 스캐폴딩', fixed: '기존 고정 도움 문구', hint: '손글씨 기반 힌트', box: '오류 위치 표시', error: '오류 짧게 지적' };
 
-const blankProblem = (): ProblemDraft => ({ stem: '', solution: '', answer: '', scaffolding: '', cognitive_attribute_ids: [], misconception_ids: [], difficulty: '', image_url: '' });
+const blankProblem = (): ProblemDraft => ({ stem: '', solution: '', answer: '', scaffolding: '', steps: [], hints: [], cognitive_attribute_ids: [], misconception_ids: [], difficulty: '', image_url: '' });
 const blankCatalog = () => ({ name: '', description: '', editingId: '' });
 const time = (value?: string) => value ? new Date(value).toLocaleString('ko-KR') : '기록 없음';
 const errorText = (error: unknown) => (error as Error).message || '요청을 처리하지 못했습니다.';
 
-function GeometryImage({ assetId }: { assetId: string }) {
+function GeometryImage({ assetId, alt = '기하 문제 그림' }: { assetId: string; alt?: string }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     let active = true; let objectUrl = '';
     imageBlob(assetId).then(blob => { objectUrl = URL.createObjectURL(blob); if (active) setUrl(objectUrl); else URL.revokeObjectURL(objectUrl); }).catch(() => setUrl(''));
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [assetId]);
-  return url ? <img className="geometry-problem-image" src={url} alt="기하 문제 그림" /> : <p className="hint">그림을 불러오는 중…</p>;
+  return url ? <img className="geometry-problem-image" src={url} alt={alt} /> : <p className="hint">그림을 불러오는 중…</p>;
+}
+
+function ScaffoldFields({ steps, hints, busy, onChange, upload }: {
+  steps: SolutionStep[]; hints: ScaffoldHint[]; busy: boolean;
+  onChange: (steps: SolutionStep[], hints: ScaffoldHint[]) => void;
+  upload: (file: File, hintId: string) => Promise<void>;
+}) {
+  function updateStep(index: number, values: Partial<SolutionStep>) {
+    const previous = steps[index].step_id;
+    onChange(steps.map((step, i) => i === index ? { ...step, ...values } : step),
+      values.step_id !== undefined ? hints.map(hint => hint.step_id === previous ? { ...hint, step_id: values.step_id! } : hint) : hints);
+  }
+  function updateHint(index: number, values: Partial<ScaffoldHint>) {
+    onChange(steps, hints.map((hint, i) => i === index ? { ...hint, ...values } : hint));
+  }
+  function nextId(prefix: string, ids: string[]) {
+    let number = 1; while (ids.includes(`${prefix}${number}`)) number++; return `${prefix}${number}`;
+  }
+  return <fieldset className="geometry-scaffold-editor" disabled={busy}><legend>풀이 단계와 스캐폴딩</legend>
+    <p className="hint">AI가 현재 풀이 단계를 분석해 등록한 질문 또는 이미지 하나를 제공합니다. 형성평가에는 단계와 질문·이미지가 모두 필요합니다.</p>
+    <h3>교사용 풀이 단계</h3>{steps.map((step, index) => <div className="geometry-scaffold-row" key={index}>
+      <label>단계 ID<input required value={step.step_id} onChange={e => updateStep(index, { step_id: e.target.value })} /></label>
+      <label>학생이 수행할 내용<textarea required rows={2} value={step.student_action} onChange={e => updateStep(index, { student_action: e.target.value })} /></label>
+      <label>근거<textarea rows={2} value={step.justification} onChange={e => updateStep(index, { justification: e.target.value })} /></label>
+      <button type="button" className="text-button" onClick={() => onChange(steps.filter((_, i) => i !== index), hints.filter(hint => hint.step_id !== step.step_id))}>단계와 연결 힌트 삭제</button>
+    </div>)}
+    <button type="button" className="secondary" disabled={steps.length >= 40} onClick={() => onChange([...steps, { step_id: nextId('S', steps.map(step => step.step_id)), student_action: '', justification: '' }], hints)}>풀이 단계 추가</button>
+    <h3>질문·이미지 힌트</h3>{hints.map((hint, index) => <div className="geometry-scaffold-row" key={index}>
+      <label>힌트 ID<input required value={hint.hint_id} onChange={e => updateHint(index, { hint_id: e.target.value })} /></label>
+      <label>연결 단계<select required value={hint.step_id} onChange={e => updateHint(index, { step_id: e.target.value })}><option value="">선택하세요</option>{steps.map((step, i) => <option key={i} value={step.step_id}>{step.step_id} · {step.student_action.slice(0, 40)}</option>)}</select></label>
+      <label>질문<textarea required rows={3} value={hint.question} onChange={e => updateHint(index, { question: e.target.value })} /></label>
+      <MathText value={hint.question} />
+      <label>질문 수준<input value={hint.question_level} onChange={e => updateHint(index, { question_level: e.target.value })} /></label>
+      <label>힌트 이미지<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => e.target.files?.[0] && void upload(e.target.files[0], hint.hint_id)} /></label>
+      {hint.image && <><GeometryImage assetId={hint.image} alt={`${hint.hint_id} 힌트 이미지`} /><button type="button" className="text-button" onClick={() => updateHint(index, { image: '' })}>이미지 제거</button></>}
+      <button type="button" className="text-button" onClick={() => onChange(steps, hints.filter((_, i) => i !== index))}>힌트 삭제</button>
+    </div>)}
+    <button type="button" className="secondary" disabled={!steps.length || hints.length >= 40} onClick={() => onChange(steps, [...hints, { hint_id: nextId('H', hints.map(hint => hint.hint_id)), step_id: steps[0].step_id, question: '', question_level: '', image: '' }])}>질문·이미지 힌트 추가</button>
+  </fieldset>;
 }
 
 export function GeometryEditor({ back }: { back: () => void }) {
   const [data, setData] = useState<EditorData | null>(null);
   const [problem, setProblem] = useState(blankProblem());
+  const [importDifficulty, setImportDifficulty] = useState<Difficulty>('medium');
   const [editingProblemId, setEditingProblemId] = useState('');
   const [catalogDrafts, setCatalogDrafts] = useState({ attributes: blankCatalog(), misconceptions: blankCatalog() });
   const [name, setName] = useState('');
@@ -70,6 +112,20 @@ export function GeometryEditor({ back }: { back: () => void }) {
       await api<{ created: number }>('/geometry/problems/import', { method: 'POST', body: form });
     }, 'Excel 문제를 등록했습니다.');
   }
+  async function uploadHintImage(file: File, hintId: string) {
+    await run(async () => {
+      const form = new FormData(); form.append('file', file);
+      const result = await api<{ url: string }>('/admin/uploads', { method: 'POST', body: form });
+      setProblem(current => ({ ...current, hints: current.hints?.map(hint => hint.hint_id === hintId ? { ...hint, image: result.url } : hint) }));
+    }, '힌트 이미지를 올렸습니다. 문제를 저장해 주세요.');
+  }
+  async function importScaffolds(file: File) {
+    await run(async () => {
+      const form = new FormData(); form.append('file', file); form.append('difficulty', importDifficulty);
+      const result = await api<{ created: number }>('/geometry/problems/import-scaffolds', { method: 'POST', body: form });
+      return result;
+    }, '단계별 스캐폴딩 문제를 등록했습니다.');
+  }
   function toggle(values: string[], value: string, update: (next: string[]) => void) {
     update(values.includes(value) ? values.filter(item => item !== value) : [...values, value]);
   }
@@ -88,7 +144,7 @@ export function GeometryEditor({ back }: { back: () => void }) {
     const difficulty = ['easy', 'medium', 'difficult'].includes(item.difficulty) ? item.difficulty as Difficulty : '';
     const attributeIds = item.cognitive_attribute_ids || (item.cognitive_attribute ? data?.attributes.filter(x => x.name === item.cognitive_attribute).map(x => x.id) : []) || [];
     const misconceptionIds = item.misconception_ids || (item.misconception ? data?.misconceptions.filter(x => x.name === item.misconception).map(x => x.id) : []) || [];
-    setProblem({ stem: item.stem, solution: item.solution, answer: item.answer, scaffolding: item.scaffolding || '',
+    setProblem({ ...item, stem: item.stem, solution: item.solution, answer: item.answer, scaffolding: item.scaffolding || '',
       cognitive_attribute_ids: attributeIds, misconception_ids: misconceptionIds, difficulty, image_url: item.image_url || '' });
     setEditingProblemId(item.id); setTab('problems'); setError(''); setNotice('');
     document.querySelector('.geometry-problem-editor')?.scrollIntoView({ behavior: 'smooth' });
@@ -136,18 +192,21 @@ export function GeometryEditor({ back }: { back: () => void }) {
     <nav className="tabs"><button className={tab === 'problems' ? 'active' : ''} onClick={() => setTab('problems')}>문제 등록·수정</button><button className={tab === 'catalog' ? 'active' : ''} onClick={() => setTab('catalog')}>인지요소·오개념</button><button className={tab === 'sets' ? 'active' : ''} onClick={() => setTab('sets')}>세트 배정</button></nav>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="success" role="status">{notice}</p>}
     {tab === 'problems' && <div className="geometry-grid"><div><section className="panel geometry-problem-editor"><h2>{editingProblemId ? '문제 수정' : '문제 등록'}</h2><form onSubmit={saveProblem}>
+      <label>문제 제목<input value={problem.title || ''} onChange={e => setProblem({ ...problem, title: e.target.value })} /></label>
+      <label>과정<input value={problem.course || ''} onChange={e => setProblem({ ...problem, course: e.target.value })} /></label>
       <label>문제 글 (stem)<textarea required rows={4} value={problem.stem} onChange={e => setProblem({ ...problem, stem: e.target.value })} /></label>
       <p className="hint">수식은 $...$ (문장 안) 또는 $$...$$ (별도 줄)로 입력하세요.</p><div className="geometry-math-preview"><strong>문제 미리보기</strong><div className="geometry-stem"><MathText value={problem.stem || '문제 글을 입력하세요.'} /></div></div>
       <label>풀이 (solution)<textarea required rows={3} value={problem.solution} onChange={e => setProblem({ ...problem, solution: e.target.value })} /></label>
       <label>정답 (answer)<input required value={problem.answer} onChange={e => setProblem({ ...problem, answer: e.target.value })} /></label>
-      <label>고정 스캐폴딩 문구<textarea rows={3} value={problem.scaffolding} onChange={e => setProblem({ ...problem, scaffolding: e.target.value })} /></label>
+      {problem.scaffolding && <label>기존 평가용 고정 도움 문구<textarea rows={3} value={problem.scaffolding} onChange={e => setProblem({ ...problem, scaffolding: e.target.value })} /></label>}
+      <ScaffoldFields steps={problem.steps || []} hints={problem.hints || []} busy={busy} onChange={(steps, hints) => setProblem(current => ({ ...current, steps, hints }))} upload={uploadHintImage} />
       <fieldset><legend>인지요소 (cognitive attribute)</legend>{data?.attributes.map(item => <label className="check" key={item.id}><input type="checkbox" checked={problem.cognitive_attribute_ids.includes(item.id)} onChange={() => toggle(problem.cognitive_attribute_ids, item.id, values => setProblem(current => ({ ...current, cognitive_attribute_ids: values })))} />{item.name}</label>)}{!data?.attributes.length && <p className="hint">인지요소·오개념 탭에서 먼저 등록하세요.</p>}</fieldset>
       <fieldset><legend>오개념 (misconception)</legend>{data?.misconceptions.map(item => <label className="check" key={item.id}><input type="checkbox" checked={problem.misconception_ids.includes(item.id)} onChange={() => toggle(problem.misconception_ids, item.id, values => setProblem(current => ({ ...current, misconception_ids: values })))} />{item.name}</label>)}{!data?.misconceptions.length && <p className="hint">인지요소·오개념 탭에서 먼저 등록하세요.</p>}</fieldset>
       <label>난이도 (difficulty)<select required value={problem.difficulty} onChange={e => setProblem({ ...problem, difficulty: e.target.value as Difficulty })}><option value="">선택하세요</option><option value="easy">easy</option><option value="medium">medium</option><option value="difficult">difficult</option></select></label>
       <label>문제 그림<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e => e.target.files?.[0] && void uploadImage(e.target.files[0])} /></label>
       {problem.image_url && <><GeometryImage assetId={problem.image_url} /><button type="button" className="text-button" onClick={() => setProblem({ ...problem, image_url: '' })}>그림 제거</button></>}
       <div className="geometry-editor-actions"><button className="primary" disabled={busy}>{editingProblemId ? '수정 저장' : '문제 등록'}</button>{editingProblemId && <button type="button" className="secondary" onClick={() => { setProblem(blankProblem()); setEditingProblemId(''); }}>수정 취소</button>}</div>
-    </form></section><section className="panel"><h2>Excel 일괄 등록</h2><p className="hint">필수 열: stem, solution, answer, difficulty. 선택 열: scaffolding, cognitive_attribute, misconception, image_url. 난이도는 easy / medium / difficult 중 하나이며 인지요소와 오개념은 미리 등록한 이름을 입력합니다. 여러 개는 세미콜론(;)으로 구분하세요. image_url에는 먼저 올린 그림의 파일 ID를 넣습니다. 최대 200문제.</p><input type="file" accept=".xlsx" disabled={busy} onChange={e => e.target.files?.[0] && void importExcel(e.target.files[0])} /></section></div>
+    </form></section><section className="panel"><h2>단계별 스캐폴딩 일괄 등록</h2><p className="hint">pilot_scaffolds_4_v2 형식의 JSON과 참조 이미지 폴더를 함께 ZIP으로 올리세요. JSON 단독 등록은 이미지에 이미 업로드한 파일 ID가 필요합니다. 누락된 이미지나 잘못된 단계가 있으면 문제를 등록하지 않습니다.</p><label>JSON에 난이도가 없는 문제의 공통 난이도<select value={importDifficulty} onChange={e => setImportDifficulty(e.target.value as Difficulty)}><option value="easy">easy</option><option value="medium">medium</option><option value="difficult">difficult</option></select></label><input type="file" accept=".json,.zip" disabled={busy} onChange={e => e.target.files?.[0] && void importScaffolds(e.target.files[0])} /></section><section className="panel"><h2>Excel 일괄 등록</h2><p className="hint">필수 열: stem, solution, answer, difficulty. 선택 열: scaffolding(기존 평가용), cognitive_attribute, misconception, image_url. 새 형성평가용 단계·질문·이미지는 JSON/ZIP 등록 또는 문제 수정에서 추가하세요. 난이도는 easy / medium / difficult 중 하나이며 인지요소와 오개념은 미리 등록한 이름을 입력합니다. 여러 개는 세미콜론(;)으로 구분하세요. image_url에는 먼저 올린 그림의 파일 ID를 넣습니다. 최대 200문제.</p><input type="file" accept=".xlsx" disabled={busy} onChange={e => e.target.files?.[0] && void importExcel(e.target.files[0])} /></section></div>
     <section className="panel"><h2>등록된 문제 · {data?.problems.length ?? 0}</h2>{data?.problems.map((item, index) => <div className="list-row geometry-problem-row" key={item.id}><strong>{index + 1}. {item.stem.slice(0, 90)}</strong><small>정답: {item.answer} · 난이도: {item.difficulty || '미입력'}</small><small>인지요소: {item.cognitive_attribute_ids ? item.cognitive_attribute_ids.map(id => data.attributes.find(x => x.id === id)?.name || id).join(', ') || '없음' : item.cognitive_attribute || '없음'} · 오개념: {item.misconception_ids ? item.misconception_ids.map(id => data.misconceptions.find(x => x.id === id)?.name || id).join(', ') || '없음' : item.misconception || '없음'}</small><button className="text-button" onClick={() => editProblem(item)}>수정</button></div>)}{data?.problems.length === 0 && <p className="empty">등록된 문제가 없습니다.</p>}</section></div>}
     {tab === 'catalog' && <div className="geometry-grid geometry-catalog-grid">{(['attributes', 'misconceptions'] as const).map(catalogKind => { const draft = catalogDrafts[catalogKind]; const items = data?.[catalogKind] || []; const label = catalogKind === 'attributes' ? '인지요소' : '오개념'; return <section className="panel" key={catalogKind}><h2>{label} 등록·수정</h2><form onSubmit={event => saveCatalog(event, catalogKind)}><label>{label} 이름<input required value={draft.name} onChange={e => setCatalogDraft(catalogKind, { ...draft, name: e.target.value })} /></label><label>설명<textarea rows={3} value={draft.description} onChange={e => setCatalogDraft(catalogKind, { ...draft, description: e.target.value })} /></label><div className="geometry-editor-actions"><button className="primary" disabled={busy}>{draft.editingId ? '수정 저장' : `${label} 등록`}</button>{draft.editingId && <button type="button" className="secondary" onClick={() => setCatalogDraft(catalogKind, blankCatalog())}>수정 취소</button>}</div></form><div className="geometry-catalog-list">{items.map(item => <div className="list-row geometry-problem-row" key={item.id}><strong>{item.name}</strong>{item.description && <small>{item.description}</small>}<button className="text-button" onClick={() => setCatalogDraft(catalogKind, { name: item.name, description: item.description || '', editingId: item.id })}>수정</button></div>)}{!items.length && <p className="empty">등록된 {label}이 없습니다.</p>}</div></section>; })}</div>}
     {tab === 'sets' && <div className="geometry-grid"><section className="panel geometry-set-editor"><h2>{editingSetId ? '세트 수정' : '세트 만들기'}</h2>{setLocked && <p className="hint">학생 풀이가 시작되어 세트 이름만 수정할 수 있습니다.</p>}<form onSubmit={saveSet}><label>세트 이름<input required value={name} onChange={e => setName(e.target.value)} /></label><label>유형<select disabled={setLocked} value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="formative">형성평가 · 도움받기</option><option value="summative">총괄평가 · 도움 없음</option></select></label>
@@ -174,7 +233,7 @@ function distance(point: Point, a: Point, b: Point, width: number, height: numbe
   return Math.hypot(px - ax - factor * dx, py - ay - factor * dy);
 }
 
-function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled = false, boxes = [], chunks = [], selectedChunkId }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: Brush | 'eraser'; inkStyle?: InkStyle; onEvent?: (event: InkEvent) => void; disabled?: boolean; boxes?: { id: string; bbox: number[] }[]; chunks?: InkChunk[]; selectedChunkId?: string }) {
+function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled = false, boxes = [], chunks = [], selectedChunkId }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: Brush | 'eraser'; inkStyle?: InkStyle; onEvent?: (event: InkEvent) => void; disabled?: boolean; boxes?: { id: string; bbox: number[]; tone?: 'correct' | 'error' }[]; chunks?: InkChunk[]; selectedChunkId?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const drawing = useRef<{ points: Point[]; style: InkStyle } | null>(null);
@@ -231,7 +290,7 @@ function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled 
     const sampled = points.filter((_, index) => index % step === 0 || index === points.length - 1);
     onEvent({ id: crypto.randomUUID(), type: 'stroke', area: 'worksheet', points: sampled, ...style, started_at: new Date(points[0].t).toISOString(), ended_at: new Date().toISOString() });
   }
-  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><div className="geometry-stem"><MathText value={problem.stem} /></div>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: 'crosshair' }} />{chunks.map((chunk, index) => <div className={`geometry-chunk-box ${selectedChunkId === chunk.id ? 'selected' : ''}`} key={chunk.id} style={{ left: `${Math.max(0, chunk.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, chunk.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (chunk.bbox[2] - chunk.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (chunk.bbox[3] - chunk.bbox[1]) * 100 + 2)}%` }}><span>{index + 1}</span></div>)}{boxes.map(box => <div className="geometry-error-box" key={box.id} aria-label="오류가 의심되는 손글씨 영역" style={{ left: `${Math.max(0, box.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, box.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (box.bbox[2] - box.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (box.bbox[3] - box.bbox[1]) * 100 + 2)}%` }} />)}</div>;
+  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><div className="geometry-stem"><MathText value={problem.stem} /></div>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: 'crosshair' }} />{chunks.map((chunk, index) => <div className={`geometry-chunk-box ${selectedChunkId === chunk.id ? 'selected' : ''}`} key={chunk.id} style={{ left: `${Math.max(0, chunk.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, chunk.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (chunk.bbox[2] - chunk.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (chunk.bbox[3] - chunk.bbox[1]) * 100 + 2)}%` }}><span>{index + 1}</span></div>)}{boxes.map(box => <div className={`geometry-error-box ${box.tone === 'correct' ? 'geometry-correct-box' : ''}`} key={box.id} aria-label={box.tone === 'correct' ? '정답이 적힌 손글씨 영역' : '오류가 의심되는 손글씨 영역'} style={{ left: `${Math.max(0, box.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, box.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (box.bbox[2] - box.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (box.bbox[3] - box.bbox[1]) * 100 + 2)}%` }} />)}</div>;
 }
 
 export function GeometrySelect({ back, open }: { back: () => void; open: (id: string) => void }) {
@@ -262,8 +321,8 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
   const problem = studySet?.problems[index];
   useEffect(() => { if (!problem) return; setEvents([]); setAnswer(problem.answer || ''); setSavedAnswer(problem.answer || ''); setHelp(problem.help || null); setError(''); setNotice(''); api<InkEvent[]>(`/geometry/sets/${id}/problems/${problem.id}/events`).then(setEvents).catch(e => setError(errorText(e))); }, [id, problem?.id]);
   async function saveEvent(item: InkEvent) {
-    if (!problem || problem.help || problem.submitted_at) return;
-    setPending(item); setError(''); setHelp(null);
+    if (!problem || problem.submitted_at) return;
+    setPending(item); setError('');
     try {
       await post(`/geometry/sets/${id}/problems/${problem.id}/events`, item);
       setEvents(current => [...current, item]); setPending(null);
@@ -291,7 +350,17 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
     try {
       if (answer !== savedAnswer && !(await saveAnswer())) return;
       setBusy(true); setError(''); setHelp(null);
-      try { const received = await post<Help>(`/geometry/sets/${id}/problems/${problem.id}/help`, {}); setHelp(received); setStudySet(current => current ? { ...current, problems: current.problems.map(item => item.id === problem.id ? { ...item, help: received } : item) } : current); }
+      try {
+        const received = await post<Help>(`/geometry/sets/${id}/problems/${problem.id}/help`, {});
+        setHelp(received);
+        if (received.submitted_at) {
+          setAnswer(received.answer || ''); setSavedAnswer(received.answer || '');
+          setNotice('정답입니다! 도움 정도를 응답하면 다음 문제로 이동합니다.');
+        }
+        setStudySet(current => current ? { ...current, problems: current.problems.map(item => item.id === problem.id
+          ? { ...item, help: received, ...(received.submitted_at ? { submitted_at: received.submitted_at, answer: received.answer || '' } : {}) }
+          : item) } : current);
+      }
       catch (e) { setError(errorText(e)); } finally { setBusy(false); }
     } finally { helpRequestInFlight.current = false; }
   }
@@ -312,17 +381,21 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
       await api(`/geometry/sets/${id}/problems/${problem.id}/helpfulness`, { method: 'PUT', body: JSON.stringify({ rating }) });
       setStudySet(current => current ? { ...current, problems: current.problems.map(item => item.id === problem.id ? { ...item, helpfulness_rating: rating } : item) } : current);
       setNotice('도움 정도 응답을 저장했습니다.');
+      if (problem.help?.status === 'correct') {
+        const next = studySet?.problems.findIndex((item, position) => position !== index && !item.submitted_at) ?? -1;
+        if (next >= 0) setIndex(next); else setNotice('모든 문제를 완료했습니다.');
+      }
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   if (!studySet || !problem) return <main className="page"><button className="back" onClick={back}>← 세트 선택</button>{error || '문제를 불러오는 중…'}</main>;
   const inkStyle: InkStyle = tool === 'highlighter' ? { brush: 'highlighter', color: highlighterColor, stroke_width: highlighterWidth } : { brush: 'pen', color: penColor, stroke_width: penWidth };
-  const inkLocked = !!problem.help || !!problem.submitted_at;
+  const inkLocked = !!problem.submitted_at;
   return <main className="page geometry-page geometry-solve"><button className="back" disabled={!!pending || busy || (studySet.kind === 'formative' && !!problem.submitted_at && !problem.helpfulness_rating)} onClick={() => void navigate()}>← 세트 선택</button><div className="geometry-solve-head"><div><p className="section-label">{studySet.kind === 'formative' ? '형성평가' : '총괄평가'} · {studySet.name}</p><h1>{index + 1} / {studySet.problems.length}번 문제</h1></div><div className="geometry-tools" role="group" aria-label="그리기 도구"><button className={tool === 'pen' ? 'primary' : 'secondary'} aria-pressed={tool === 'pen'} disabled={inkLocked} onClick={() => setTool('pen')}>펜</button><button className={tool === 'highlighter' ? 'primary' : 'secondary'} aria-pressed={tool === 'highlighter'} disabled={inkLocked} onClick={() => setTool('highlighter')}>형광펜</button><button className={tool === 'eraser' ? 'primary' : 'secondary'} aria-pressed={tool === 'eraser'} disabled={inkLocked} onClick={() => setTool('eraser')}>지우개</button></div></div>
     {tool !== 'eraser' && <div className="geometry-brush-controls"><label>색상<input type="color" disabled={inkLocked} value={inkStyle.color} onChange={e => tool === 'highlighter' ? setHighlighterColor(e.target.value) : setPenColor(e.target.value)} /></label><label>굵기 <strong>{inkStyle.stroke_width}px</strong><input type="range" disabled={inkLocked} min={tool === 'highlighter' ? 6 : 1} max={tool === 'highlighter' ? 48 : 20} value={inkStyle.stroke_width} onChange={e => tool === 'highlighter' ? setHighlighterWidth(Number(e.target.value)) : setPenWidth(Number(e.target.value))} /></label></div>}
     <div className="geometry-question-nav">{studySet.problems.map((item, number) => <button key={item.id} className={number === index ? 'active' : ''} disabled={!!pending || busy || (studySet.kind === 'formative' && !!problem.submitted_at && !problem.helpfulness_rating)} onClick={() => void navigate(number)}>{number + 1}번{item.submitted_at ? ' ✓' : ''}</button>)}</div>
     {error && <p className="error" role="alert">{error}</p>}{pending && <button className="secondary" onClick={() => void saveEvent(pending)}>저장 다시 시도</button>}{notice && <p className="success">{notice}</p>}
-    <div className="geometry-solve-grid"><section className="geometry-paper"><Worksheet key={problem.id} problem={problem} events={events} tool={tool} inkStyle={inkStyle} boxes={help?.boxes || []} disabled={!!pending || busy || inkLocked} onEvent={item => void saveEvent(item)} />{problem.help && <p className="geometry-ink-locked">도움을 받은 뒤에는 이 문제의 손글씨를 수정할 수 없습니다.</p>}</section><aside className="geometry-sidebar"><section className="panel"><h2>정답 작성</h2><label>최종 정답<textarea rows={4} value={answer} disabled={!!problem.submitted_at} onChange={e => { setAnswer(e.target.value); setNotice(''); }} placeholder="정답을 입력하세요" /></label><button className="primary" disabled={busy || !!pending || !!problem.submitted_at || !answer.trim() || (studySet.kind === 'formative' && !problem.help)} onClick={() => void submitProblem()}>{problem.submitted_at ? '제출 완료' : '문제 제출'}</button><p className="hint">{problem.submitted_at ? `제출 시각: ${time(problem.submitted_at)}` : studySet.kind === 'formative' && !problem.help ? '도움을 받아야 제출할 수 있습니다. 손글씨는 획마다 자동 저장됩니다.' : '도움을 받았습니다. 정답을 입력하고 제출하세요.'}</p></section>
-      {studySet.kind === 'formative' && <section className="panel"><h2>도움받기</h2><button className="secondary" disabled={busy || !!pending || !!problem.help || !!problem.submitted_at} onClick={() => void askHelp()}>{problem.help ? '도움 받음' : '도움받기'}</button>{busy && !problem.help && <p className="hint" role="status">손글씨와 풀이를 분석하는 중…</p>}{problem.help && <p className="geometry-help"><MathText value={problem.help.message} /><small>제공 시각 {time(problem.help.provided_at)}</small></p>}<p className="hint">배정된 도움은 한 문제에서 한 번만 받을 수 있습니다.</p></section>}
+    <div className="geometry-solve-grid"><section className="geometry-paper"><Worksheet key={problem.id} problem={problem} events={events} tool={tool} inkStyle={inkStyle} boxes={help?.boxes || []} disabled={!!pending || busy || inkLocked} onEvent={item => void saveEvent(item)} />{problem.help && !problem.submitted_at && <p className="hint">받은 도움을 참고하여 풀이를 계속 작성할 수 있습니다.</p>}</section><aside className="geometry-sidebar"><section className="panel"><h2>정답 작성</h2><label>최종 정답<textarea rows={4} value={answer} disabled={!!problem.submitted_at} onChange={e => { setAnswer(e.target.value); setNotice(''); }} placeholder="정답을 입력하세요" /></label><button className="primary" disabled={busy || !!pending || !!problem.submitted_at || !answer.trim() || (studySet.kind === 'formative' && !problem.help)} onClick={() => void submitProblem()}>{problem.submitted_at ? '제출 완료' : '문제 제출'}</button><p className="hint">{problem.submitted_at ? `제출 시각: ${time(problem.submitted_at)}` : studySet.kind === 'formative' && !problem.help ? '도움을 받아야 제출할 수 있습니다. 손글씨는 획마다 자동 저장됩니다.' : '도움을 받았습니다. 정답을 입력하고 제출하세요.'}</p></section>
+      {studySet.kind === 'formative' && <section className="panel"><h2>도움받기</h2><button className="secondary" disabled={busy || !!pending || !!problem.help || !!problem.submitted_at} onClick={() => void askHelp()}>{problem.help ? '도움 받음' : '도움받기'}</button>{busy && !problem.help && <p className="hint" role="status">손글씨와 풀이를 분석하는 중…</p>}{problem.help && <div className="geometry-help" role="status"><MathText value={problem.help.message} />{problem.help.image_url && <GeometryImage assetId={problem.help.image_url} alt="현재 풀이 단계의 이미지 스캐폴딩" />}<small>제공 시각 {time(problem.help.provided_at)}</small></div>}<p className="hint">배정된 도움은 한 문제에서 한 번만 받을 수 있습니다.</p></section>}
       {studySet.kind === 'formative' && problem.submitted_at && <section className="panel"><h2>도움 정도 응답</h2><p>이 문제에서 받은 도움이 얼마나 도움이 되었나요?</p>{problem.helpfulness_rating ? <p className="success">{problem.helpfulness_rating}점으로 응답했습니다.</p> : <div className="geometry-rating-options">{(['전혀 도움 안 됨', '별로 도움 안 됨', '도움이 됨', '매우 도움됨'] as const).map((label, rating) => <button className="secondary" key={rating} disabled={busy} onClick={() => void rateHelpfulness((rating + 1) as 1 | 2 | 3 | 4)}>{rating + 1}점 · {label}</button>)}</div>}</section>}
       </aside></div>
   </main>;
@@ -403,7 +476,7 @@ export function GeometryResults({ groupId, back }: { groupId: string; back: () =
             {transcript && <small>전사: {transcript.text || '읽지 못함'}{transcript.uncertain ? ' (불확실)' : ''}</small>}
           </button>;
         })}{!detail.chunks.length && <p className="empty">남아 있는 펜 획이 없어 청크가 없습니다.</p>}</div>
-        <h3>도움 이력</h3>{detail.helps.map(item => <div className="geometry-log" key={item.id}><strong>{time(item.provided_at)}</strong> · <MathText value={item.message} /></div>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}
+        <h3>도움 이력</h3>{detail.helps.map(item => <div className="geometry-log" key={item.id}><strong>{scaffoldLabel[item.kind]} · {time(item.provided_at)}</strong><MathText value={item.message} />{item.current_step_id && <p>판단 단계: {item.current_step_id} · 선택 힌트: {item.selected_hint_id || "없음"}{item.hint_step_id ? ` (연결 단계 ${item.hint_step_id})` : ""}</p>}{item.image_url && <GeometryImage assetId={item.image_url} alt="제공된 이미지 스캐폴딩" />}</div>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}
         <h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.type === 'stroke' ? `획 (기록 좌표 ${item.points.length}개)` : '지우기'}</p>)}</div>
       </> : <p className="empty">왼쪽에서 학생의 문제 기록을 선택하세요.</p>}</section>
     </div>
