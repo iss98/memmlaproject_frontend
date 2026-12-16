@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, post } from './client';
+import { ChoiceList, DataBoard, EditorNavigation, SearchSelect } from './AdminUI';
 
 type Factor = { id: string; name: string; questions: string[]; created_at?: string; updated_at?: string; can_edit?: boolean };
 type Page = { factors: Factor[] };
@@ -39,6 +40,10 @@ export function AffectiveAdmin({ back }: { back: () => void }) {
   const [resultId, setResultId] = useState('');
   const [results, setResults] = useState<SurveyResults | null>(null);
   const [resultStudent, setResultStudent] = useState('');
+  const [pane, setPane] = useState<'list' | 'edit'>('list');
+  const [resultGroup, setResultGroup] = useState('');
+  const [resultStatus, setResultStatus] = useState('');
+  const resultRequest = useRef(0);
 
   const refresh = useCallback(async () => {
     const next = await api<EditorData>('/affective/editor');
@@ -49,6 +54,7 @@ export function AffectiveAdmin({ back }: { back: () => void }) {
   useEffect(() => { refresh().catch(e => setError(e.message)); }, [refresh]);
 
   function editFactor(factor: Factor) {
+    setPane('edit');
     setFactorId(factor.id); setFactorName(factor.name); setQuestions([...factor.questions]);
     setTab('factors'); setError(''); setNotice('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -62,7 +68,7 @@ export function AffectiveAdmin({ back }: { back: () => void }) {
       const body = { name: factorName.trim(), questions: questions.map(q => q.trim()) };
       if (factorId) await api(`/affective/factors/${factorId}`, { method: 'PUT', body: JSON.stringify(body) });
       else await post('/affective/factors', body);
-      await refresh(); setNotice(factorId ? 'factor를 수정했습니다.' : 'factor를 만들었습니다.'); resetFactor();
+      await refresh(); setNotice(factorId ? 'factor를 수정했습니다.' : 'factor를 만들었습니다.'); resetFactor(); setPane('list');
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -88,40 +94,57 @@ export function AffectiveAdmin({ back }: { back: () => void }) {
       });
       await refresh(); setNotice('설문을 만들고 선택한 그룹에 배정했습니다.');
       setTitle(''); setPages([[]]); setLabels(initialLabels); setGroupIds([]);
+      setPane('list');
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
   async function openResults(id: string) {
+    const request = ++resultRequest.current;
     setResultId(id); setTab('results'); setResults(null); setError('');
+    setResultStudent(''); setResultGroup(''); setResultStatus('');
+    if (!id) return;
     try {
       const result = await api<SurveyResults>(`/affective/surveys/${id}/results`);
       result.responses.sort((a, b) => a.student_name.localeCompare(b.student_name, 'ko', { numeric: true }));
-      setResults(result); setResultStudent(result.responses[0]?.student_id || '');
-    } catch (e) { setError((e as Error).message); }
+      if (request === resultRequest.current) setResults(result);
+    } catch (e) { if (request === resultRequest.current) setError((e as Error).message); }
   }
   const selectedResponse = results?.responses.find(response => response.student_id === resultStudent);
   const chosenFactors = pages.flat();
-  return <main className="page affective-page"><button className="back" onClick={back}>← 실험 선택으로</button>
-    <div className="page-intro compact"><p className="section-label">정의적 영역 설문</p><h1>설문 만들기</h1><p>factor별 문항을 만들고, 페이지와 척도를 구성한 뒤 학생에게 배정합니다.</p></div>
-    <nav className="tabs" aria-label="설문 관리"><button className={tab === 'factors' ? 'active' : ''} onClick={() => setTab('factors')}>factor 문항</button><button className={tab === 'surveys' ? 'active' : ''} onClick={() => setTab('surveys')}>설문 구성</button><button className={tab === 'results' ? 'active' : ''} onClick={() => setTab('results')}>응답 결과</button></nav>
+  const visibleResponses = results?.responses.filter(response => (!resultGroup || data?.students.some(student => student.id === response.student_id && student.group_id === resultGroup)) && (!resultStatus || (resultStatus === 'submitted' ? !!response.submitted_at : !response.submitted_at))) || [];
+  return <main className="page affective-page management-page"><button className="back" onClick={back}>← 실험 선택으로</button>
+    <div className="page-intro compact"><p className="section-label">정의적 영역 설문</p><h1>설문 관리</h1><p>문항과 설문을 관리하고 그룹·학생별 응답을 확인합니다.</p></div>
+    <nav className="tabs" aria-label="설문 관리"><button className={tab === 'factors' ? 'active' : ''} onClick={() => { setTab('factors'); setPane('list'); }}>factor 문항</button><button className={tab === 'surveys' ? 'active' : ''} onClick={() => { setTab('surveys'); setPane('list'); }}>설문 구성</button><button className={tab === 'results' ? 'active' : ''} onClick={() => setTab('results')}>응답 결과</button></nav>
     <ErrorLine message={error} />{notice && <p className="success" role="status">{notice}</p>}
     {!data && !error && <p>설문 자료를 불러오는 중…</p>}
-    {data && tab === 'factors' && <div className="admin-content"><section className="panel"><h2>{factorId ? 'factor 수정' : 'factor 만들기'}</h2><form onSubmit={saveFactor}>
+    {pane === 'edit' && tab !== 'results' && <EditorNavigation editing={!!factorId} onList={() => setPane('list')} />}
+    {data && tab === 'factors' && <div className="admin-content">{pane === 'edit' && <section className="panel"><h2>{factorId ? 'factor 수정' : 'factor 만들기'}</h2><form onSubmit={saveFactor}>
       <label>factor 이름<input required maxLength={100} value={factorName} onChange={e => setFactorName(e.target.value)} placeholder="예: 수학 학습 자신감" /></label>
       <label>문항 개수<input type="number" min={1} max={100} value={questions.length} onChange={e => { const count = Math.max(1, Math.min(100, Number(e.target.value) || 1)); setQuestions(current => Array.from({ length: count }, (_, index) => current[index] || '')); }} /></label>
       {questions.map((question, index) => <label key={index}>{index + 1}번 문항<textarea rows={2} required maxLength={1000} value={question} onChange={e => setQuestions(current => current.map((item, i) => i === index ? e.target.value : item))} placeholder="학생에게 보여 줄 문항을 입력하세요" /></label>)}
       <div className="editor-actions"><button className="primary" disabled={busy || !factorName.trim() || questions.some(q => !q.trim())}>{busy ? '저장 중…' : factorId ? 'factor 수정 저장' : 'factor 저장'}</button>{factorId && <button className="secondary" type="button" onClick={resetFactor}>취소</button>}</div>
-    </form></section><section className="panel"><h2>저장된 factor</h2>{data.factors.map(factor => <div className="list-row" key={factor.id}><strong>{factor.name}</strong><small>{factor.questions.length}문항 · 입력 {formatTime(factor.created_at)} · 수정 {formatTime(factor.updated_at)}</small>{factor.can_edit && <button className="text-button list-action" onClick={() => editFactor(factor)}>수정</button>}</div>)}{data.factors.length === 0 && <p className="empty">첫 factor를 만들어 주세요.</p>}<p className="hint">factor를 수정해도 이미 만든 설문의 문항은 바뀌지 않습니다.</p></section></div>}
-    {data && tab === 'surveys' && <div className="admin-content"><section className="panel survey-builder"><h2>새 설문</h2><form onSubmit={saveSurvey}>
+    </form></section>}{pane === 'list' && <DataBoard title="factor 문항 게시판" items={data.factors} rowKey={item => item.id} searchText={item => `${item.name} ${item.questions.join(' ')}`} actions={<button className="primary" onClick={() => { resetFactor(); setPane('edit'); }}>factor 만들기</button>} columns={[
+      { label: 'factor', render: item => <strong>{item.name}</strong> }, { label: '문항 수', className: 'board-number', render: item => `${item.questions.length}개` },
+      { label: '최근 수정', render: item => formatTime(item.updated_at || item.created_at) }, { label: '관리', render: item => item.can_edit ? <button className="text-button" onClick={() => editFactor(item)}>수정</button> : '조회 전용' },
+    ]} />}</div>}
+    {data && tab === 'surveys' && <div className="admin-content">{pane === 'edit' && <section className="panel survey-builder"><h2>새 설문</h2><form onSubmit={saveSurvey}>
       <label>설문 이름<input required value={title} onChange={e => setTitle(e.target.value)} placeholder="예: 수학 학습 경험 설문" /></label>
       <label>페이지 수<input type="number" min={1} max={20} value={pages.length} onChange={e => changePageCount(Number(e.target.value))} /></label>
-      {pages.map((factorIds, pageIndex) => <fieldset key={pageIndex}><legend>{pageIndex + 1}페이지에 넣을 factor</legend>{data.factors.map(factor => <label className="check" key={factor.id}><input type="checkbox" checked={factorIds.includes(factor.id)} disabled={!factorIds.includes(factor.id) && chosenFactors.includes(factor.id)} onChange={() => toggleFactor(pageIndex, factor.id)} />{factor.name} <small>({factor.questions.length}문항)</small></label>)}{data.factors.length === 0 && <p className="hint">factor를 먼저 만들어 주세요.</p>}</fieldset>)}
+      {pages.map((factorIds, pageIndex) => <fieldset key={pageIndex}><legend>{pageIndex + 1}페이지에 넣을 factor</legend><ChoiceList label={`${pageIndex + 1}페이지 factor`} options={data.factors.map(factor => ({ value: factor.id, label: factor.name, detail: `${factor.questions.length}문항` }))} selected={factorIds} isDisabled={id => !factorIds.includes(id) && chosenFactors.includes(id)} onToggle={id => toggleFactor(pageIndex, id)} />{data.factors.length === 0 && <p className="hint">factor를 먼저 만들어 주세요.</p>}</fieldset>)}
       <fieldset><legend>리커트 척도</legend><label>척도 단계 수<select value={labels.length} onChange={e => setLabels(labelsFor(Number(e.target.value)))}>{Array.from({ length: 9 }, (_, index) => index + 2).map(count => <option value={count} key={count}>{count}점 척도</option>)}</select></label><div className="likert-labels">{labels.map((label, index) => <label key={index}>{index + 1}점 문구<input required value={label} onChange={e => setLabels(current => current.map((item, i) => i === index ? e.target.value : item))} /></label>)}</div></fieldset>
-      <fieldset><legend>참여 그룹 배정 ({groupIds.length}개)</legend><p className="hint">선택한 그룹의 학생 전체가 참여합니다. 나중에 그룹에 들어오는 학생도 자동으로 포함됩니다.</p>{data.groups.map(group => <label className="check assignment-group" key={group.id}><input type="checkbox" checked={groupIds.includes(group.id)} onChange={() => toggleGroup(group.id)} /><strong>{group.name}</strong><small>현재 {data.students.filter(student => student.group_id === group.id).length}명</small></label>)}{data.groups.length === 0 && <p className="hint">배정할 그룹이 없습니다.</p>}</fieldset>
+      <fieldset><legend>참여 그룹 배정 ({groupIds.length}개)</legend><p className="hint">선택한 그룹의 학생 전체가 참여합니다. 나중에 그룹에 들어오는 학생도 자동으로 포함됩니다.</p><ChoiceList label="설문 참여 그룹" options={data.groups.map(group => ({ value: group.id, label: group.name, detail: `현재 ${data.students.filter(student => student.group_id === group.id).length}명` }))} selected={groupIds} onToggle={toggleGroup} />{data.groups.length === 0 && <p className="hint">배정할 그룹이 없습니다.</p>}</fieldset>
       <button className="primary" disabled={busy || !title.trim() || pages.some(page => page.length === 0) || !groupIds.length || labels.some(label => !label.trim())}>{busy ? '만드는 중…' : '설문 만들고 배정하기'}</button>
-    </form></section><section className="panel"><h2>만든 설문</h2>{data.surveys.map(survey => <div className="list-row" key={survey.id}><strong>{survey.title}</strong><small>{survey.pages.length}페이지 · {survey.likert_labels.length}점 척도 · {survey.group_ids?.map(id => data.groups.find(group => group.id === id)?.name || id).join(', ')}</small><small>현재 대상 {survey.student_ids.length}명 · 입력 {formatTime(survey.created_at)}</small><button className="text-button list-action" onClick={() => openResults(survey.id)}>응답 보기</button></div>)}{data.surveys.length === 0 && <p className="empty">아직 만든 설문이 없습니다.</p>}</section></div>}
-    {data && tab === 'results' && <section className="panel survey-results"><h2>응답 결과</h2><label>설문 선택<select value={resultId} onChange={e => e.target.value ? openResults(e.target.value) : (setResultId(''), setResults(null))}><option value="">선택</option>{data.surveys.map(survey => <option value={survey.id} key={survey.id}>{survey.title}</option>)}</select></label>
-      {resultId && !results && !error && <p>응답을 불러오는 중…</p>}{results && <><div className="survey-result-summary">{results.responses.map(response => <button className={response.student_id === resultStudent ? 'selected' : ''} key={response.student_id} onClick={() => setResultStudent(response.student_id)}><strong>{response.student_name}</strong><span>{response.submitted_at ? `제출 ${formatTime(response.submitted_at)}` : `${response.page_index}/${results.survey.pages.length}페이지`}</span></button>)}</div>
+    </form></section>}{pane === 'list' && <DataBoard title="설문 게시판" items={data.surveys} rowKey={item => item.id} searchText={item => `${item.title} ${item.group_ids?.map(id => data.groups.find(group => group.id === id)?.name).join(' ')}`} actions={<button className="primary" onClick={() => setPane('edit')}>설문 만들기</button>} columns={[
+      { label: '설문 이름', render: item => <strong>{item.title}</strong> }, { label: '구성', render: item => `${item.pages.length}페이지 · ${item.likert_labels.length}점 척도` },
+      { label: '참여 그룹', render: item => <span className="board-clamp">{item.group_ids?.map(id => data.groups.find(group => group.id === id)?.name || id).join(', ')}</span> },
+      { label: '등록', render: item => formatTime(item.created_at) }, { label: '결과', render: item => <button className="text-button" onClick={() => void openResults(item.id)}>응답 보기</button> },
+    ]} />}</div>}
+    {data && tab === 'results' && <section className="panel survey-results"><h2>응답 결과</h2><div className="dashboard-filters"><SearchSelect label="설문" value={resultId} onChange={id => void openResults(id)} options={data.surveys.map(survey => ({ value: survey.id, label: survey.title }))} />
+      {results && <><SearchSelect label="소속 그룹" value={resultGroup} onChange={value => { setResultGroup(value); setResultStudent(''); }} placeholder="전체 그룹" options={data.groups.filter(group => data.surveys.find(survey => survey.id === resultId)?.group_ids?.includes(group.id)).map(group => ({ value: group.id, label: group.name }))} />
+      <label>제출 상태<select value={resultStatus} onChange={e => { setResultStatus(e.target.value); setResultStudent(''); }}><option value="">전체 상태</option><option value="submitted">제출 완료</option><option value="pending">미제출</option></select></label>
+      <SearchSelect label="학생" value={resultStudent} onChange={setResultStudent} options={visibleResponses.map(response => ({ value: response.student_id, label: `${response.student_name} · ${response.submitted_at ? '제출 완료' : `${response.page_index}/${results.survey.pages.length}페이지`}` }))} /></>}
+      </div>{!resultId && <p className="board-empty">설문을 선택한 뒤 그룹과 학생으로 응답을 찾으세요.</p>}
+      {resultId && !results && !error && <p>응답을 불러오는 중…</p>}{results && <><p className="result-count">선택 범위 {visibleResponses.length}명 · 제출 완료 {visibleResponses.filter(response => response.submitted_at).length}명 · 미제출 {visibleResponses.filter(response => !response.submitted_at).length}명</p>{!resultStudent && <p className="board-empty">학생을 선택하면 문항별 응답을 표시합니다.</p>}
         {selectedResponse && <div className="survey-answer-detail"><h3>{selectedResponse.student_name}의 응답</h3>{results.survey.pages.map((page, pageIndex) => <section key={pageIndex}><h4>{pageIndex + 1}페이지</h4>{page.factors.map(factor => <div key={factor.id}><h5>{factor.name}</h5>{factor.questions.map((question, index) => { const score = selectedResponse.answers[`${factor.id}:${index}`]; return <div className="survey-answer-row" key={index}><span>{question}</span><strong>{score ? `${score}점 · ${results.survey.likert_labels[score - 1]}` : '미응답'}</strong></div>; })}</div>)}</section>)}</div>}
       </>}
     </section>}
