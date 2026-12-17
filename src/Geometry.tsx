@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
-import { api, imageBlob, post } from './client';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, post } from './client';
 import { MathText } from './MathText';
 import { ChoiceList, DataBoard, EditorNavigation, SearchSelect } from './AdminUI';
 import { GeometryProblemPicker } from './GeometryProblemPicker';
+import { GeometryImage } from './GeometryImage';
+import { Worksheet } from './GeometryWorksheet';
+import { OrderedInkQueue, inkAtTime, orderInkEvents, replayBounds, type Brush, type InkEvent, type InkStyle, type WorksheetLayout } from './geometryInk';
 
 type Group = { id: string; name: string };
 type CatalogItem = { id: string; name: string; description: string; source_ids?: string[] };
@@ -12,34 +15,20 @@ type ScaffoldHint = { hint_id: string; step_id: string; question_level: string; 
 type Problem = { title?: string; course?: string; steps?: SolutionStep[]; hints?: ScaffoldHint[]; target_cognitive_element_ids?: string[]; target_misconception_ids?: string[]; source_metadata?: Record<string, unknown>; id: string; stem: string; solution: string; answer: string; scaffolding: string; cognitive_attribute_ids?: string[]; misconception_ids?: string[]; cognitive_attribute?: string; misconception?: string; difficulty: string; image_url: string };
 type ProblemDraft = Omit<Problem, 'id' | 'cognitive_attribute' | 'misconception' | 'difficulty' | 'cognitive_attribute_ids' | 'misconception_ids'> & { difficulty: Difficulty | ''; cognitive_attribute_ids: string[]; misconception_ids: string[] };
 type StudySet = { id: string; name: string; kind: 'formative' | 'summative'; problem_ids: string[]; group_ids: string[]; has_attempts?: boolean; can_edit?: boolean };
-type StudentProblem = Pick<Problem, 'id' | 'stem' | 'image_url'> & { answer: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: 1 | 2 | 3 | 4; help?: Help | null };
+type StudentProblem = Pick<Problem, 'id' | 'stem' | 'image_url'> & { answer: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: 1 | 2 | 3 | 4; help?: Help | null; worksheet_layout?: WorksheetLayout | null; legacy_worksheet?: boolean };
 type StudentSet = Pick<StudySet, 'id' | 'name' | 'kind'> & { problems: StudentProblem[] };
-type Point = { x: number; y: number; t: number };
-type Brush = 'pen' | 'highlighter';
-type InkStyle = { brush: Brush; color: string; stroke_width: number };
-type InkEvent = { id: string; type: 'stroke' | 'erase'; area: 'worksheet'; points: Point[]; stroke_id?: string | null; started_at: string; ended_at: string; received_at?: string } & Partial<InkStyle>;
 type Help = { id: string; kind: string; message: string; provided_at: string; status?: string; boxes?: { id: string; bbox: number[]; tone?: 'correct' | 'error' }[]; image_url?: string; current_step_id?: string; selected_hint_id?: string; hint_step_id?: string; submitted_at?: string; answer?: string; transcriptions?: { chunk_id: string; text: string; uncertain: boolean }[] };
 type EditorData = { groups: Group[]; problems: Problem[]; sets: StudySet[]; attributes: CatalogItem[]; misconceptions: CatalogItem[] };
 type Attempt = { id: string; student_id: string; set_id: string; problem_id: string; answer?: string; answer_saved_at?: string; submitted_at?: string; helpfulness_rating?: number; help_kind?: string; help_received_at?: string; last_activity_at?: string; help_count?: number };
 type ScaffoldAllocation = { set_id: string; student_id: string; problem_id: string; kind: string };
 type InkChunk = { id: string; stroke_ids: string[]; bbox: [number, number, number, number]; started_at: string; ended_at: string; gap_ms: number | null; box_distance: number | null };
-type GeometryDetail = { attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[]; chunks: InkChunk[]; chunk_rules: { idle_ms: number; box_gap: number } };
+type GeometryDetail = { worksheet_layout?: WorksheetLayout | null; legacy_worksheet?: boolean; attempt: Attempt; problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; helps: Help[]; chunks: InkChunk[]; chunk_rules: { idle_ms: number; box_gap: number } };
 const scaffoldLabel: Record<string, string> = { feedback: '인공지능에게 피드백 받기', question: '질문형 스캐폴딩', image: '이미지 스캐폴딩', fixed: '기존 고정 도움 문구', hint: '손글씨 기반 힌트', box: '오류 위치 표시', error: '오류 짧게 지적' };
 
 const blankProblem = (): ProblemDraft => ({ stem: '', solution: '', answer: '', scaffolding: '', steps: [], hints: [], cognitive_attribute_ids: [], misconception_ids: [], difficulty: '', image_url: '' });
 const blankCatalog = () => ({ name: '', description: '', editingId: '' });
 const time = (value?: string) => value ? new Date(value).toLocaleString('ko-KR') : '기록 없음';
 const errorText = (error: unknown) => (error as Error).message || '요청을 처리하지 못했습니다.';
-
-function GeometryImage({ assetId, alt = '기하 문제 그림' }: { assetId: string; alt?: string }) {
-  const [url, setUrl] = useState('');
-  useEffect(() => {
-    let active = true; let objectUrl = '';
-    imageBlob(assetId).then(blob => { objectUrl = URL.createObjectURL(blob); if (active) setUrl(objectUrl); else URL.revokeObjectURL(objectUrl); }).catch(() => setUrl(''));
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [assetId]);
-  return url ? <img className="geometry-problem-image" src={url} alt={alt} /> : <p className="hint">그림을 불러오는 중…</p>;
-}
 
 function ScaffoldFields({ steps, hints, busy, onChange, upload }: {
   steps: SolutionStep[]; hints: ScaffoldHint[]; busy: boolean;
@@ -241,82 +230,6 @@ export function GeometryEditor({ back }: { back: () => void }) {
   </main>;
 }
 
-function liveStrokes(events: InkEvent[]) {
-  const strokes = new Map<string, InkEvent>();
-  for (const event of events) {
-    if (event.type === 'stroke') strokes.set(event.id, event);
-    if (event.type === 'erase' && event.stroke_id) strokes.delete(event.stroke_id);
-  }
-  return [...strokes.values()];
-}
-
-function distance(point: Point, a: Point, b: Point, width: number, height: number) {
-  const px = point.x * width, py = point.y * height, ax = a.x * width, ay = a.y * height, bx = b.x * width, by = b.y * height;
-  const dx = bx - ax, dy = by - ay;
-  const factor = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(px - ax - factor * dx, py - ay - factor * dy);
-}
-
-function Worksheet({ problem, events, tool = 'pen', inkStyle, onEvent, disabled = false, boxes = [], chunks = [], selectedChunkId }: { problem: Pick<Problem, 'stem' | 'image_url'>; events: InkEvent[]; tool?: Brush | 'eraser'; inkStyle?: InkStyle; onEvent?: (event: InkEvent) => void; disabled?: boolean; boxes?: { id: string; bbox: number[]; tone?: 'correct' | 'error' }[]; chunks?: InkChunk[]; selectedChunkId?: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const sheet = useRef<HTMLDivElement>(null);
-  const drawing = useRef<{ points: Point[]; style: InkStyle } | null>(null);
-  const [draft, setDraft] = useState<Point[]>([]);
-  const [draftStyle, setDraftStyle] = useState<InkStyle | null>(null);
-  const [size, setSize] = useState({ width: 1, height: 1 });
-  useEffect(() => {
-    if (!sheet.current) return;
-    const observer = new ResizeObserver(() => setSize({ width: sheet.current!.clientWidth, height: sheet.current!.clientHeight }));
-    observer.observe(sheet.current); setSize({ width: sheet.current.clientWidth, height: sheet.current.clientHeight });
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    const element = canvas.current; if (!element) return;
-    const pixelRatio = window.devicePixelRatio || 1;
-    element.width = Math.max(1, Math.round(size.width * pixelRatio)); element.height = Math.max(1, Math.round(size.height * pixelRatio));
-    const ctx = element.getContext('2d'); if (!ctx) return;
-    ctx.scale(pixelRatio, pixelRatio);
-    const paint = (points: Point[], style: InkStyle) => {
-      if (!points.length) return;
-      ctx.save(); ctx.strokeStyle = style.color; ctx.fillStyle = style.color; ctx.lineWidth = style.stroke_width;
-      ctx.globalAlpha = style.brush === 'highlighter' ? 0.32 : 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      if (points.length === 1) { ctx.beginPath(); ctx.arc(points[0].x * size.width, points[0].y * size.height, style.stroke_width / 2, 0, Math.PI * 2); ctx.fill(); }
-      else { ctx.beginPath(); points.forEach((point, index) => index ? ctx.lineTo(point.x * size.width, point.y * size.height) : ctx.moveTo(point.x * size.width, point.y * size.height)); ctx.stroke(); }
-      ctx.restore();
-    };
-    for (const event of liveStrokes(events)) paint(event.points, { brush: event.brush || 'pen', color: event.color || '#173f5c', stroke_width: event.stroke_width || 2.5 });
-    if (draftStyle) paint(draft, draftStyle);
-  }, [events, draft, draftStyle, size]);
-  function point(event: PointerEvent<HTMLCanvasElement>): Point {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)), t: Date.now() };
-  }
-  function start(event: PointerEvent<HTMLCanvasElement>) {
-    if (disabled || !onEvent) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const current = point(event);
-    if (tool === 'eraser') {
-      const target = [...liveStrokes(events)].reverse().find(stroke => stroke.points.some((p, index) => distance(current, p, stroke.points[Math.min(index + 1, stroke.points.length - 1)], size.width, size.height) < Math.max(15, (stroke.stroke_width || 2.5) / 2 + 6)));
-      if (target) { const stamp = new Date().toISOString(); onEvent({ id: crypto.randomUUID(), type: 'erase', area: 'worksheet', points: [], stroke_id: target.id, started_at: stamp, ended_at: stamp }); }
-      return;
-    }
-    const style = inkStyle || { brush: 'pen', color: '#173f5c', stroke_width: 2.5 };
-    drawing.current = { points: [current], style }; setDraft([current]); setDraftStyle(style);
-  }
-  function move(event: PointerEvent<HTMLCanvasElement>) {
-    if (!drawing.current) return;
-    drawing.current.points.push(point(event)); setDraft([...drawing.current.points]);
-  }
-  function finish(event: PointerEvent<HTMLCanvasElement>) {
-    if (!drawing.current || !onEvent) return;
-    const { points, style } = drawing.current; points.push(point(event)); drawing.current = null; setDraft([]); setDraftStyle(null);
-    const step = Math.max(1, Math.ceil(points.length / 900));
-    const sampled = points.filter((_, index) => index % step === 0 || index === points.length - 1);
-    onEvent({ id: crypto.randomUUID(), type: 'stroke', area: 'worksheet', points: sampled, ...style, started_at: new Date(points[0].t).toISOString(), ended_at: new Date().toISOString() });
-  }
-  return <div className="geometry-sheet" ref={sheet}><div className="geometry-sheet-content"><div className="geometry-stem"><MathText value={problem.stem} /></div>{problem.image_url && <GeometryImage assetId={problem.image_url} />}<div className="geometry-work-label">풀이 공간</div></div><canvas ref={canvas} aria-label="손글씨 풀이 영역" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} style={{ touchAction: 'none', pointerEvents: disabled ? 'none' : 'auto', cursor: 'crosshair' }} />{chunks.map((chunk, index) => <div className={`geometry-chunk-box ${selectedChunkId === chunk.id ? 'selected' : ''}`} key={chunk.id} style={{ left: `${Math.max(0, chunk.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, chunk.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (chunk.bbox[2] - chunk.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (chunk.bbox[3] - chunk.bbox[1]) * 100 + 2)}%` }}><span>{index + 1}</span></div>)}{boxes.map(box => <div className={`geometry-error-box ${box.tone === 'correct' ? 'geometry-correct-box' : ''}`} key={box.id} aria-label={box.tone === 'correct' ? '정답이 적힌 손글씨 영역' : '오류가 의심되는 손글씨 영역'} style={{ left: `${Math.max(0, box.bbox[0] * 100 - 1)}%`, top: `${Math.max(0, box.bbox[1] * 100 - 1)}%`, width: `${Math.min(100, (box.bbox[2] - box.bbox[0]) * 100 + 2)}%`, height: `${Math.min(100, (box.bbox[3] - box.bbox[1]) * 100 + 2)}%` }} />)}</div>;
-}
-
 export function GeometrySelect({ back, open }: { back: () => void; open: (id: string) => void }) {
   const [sets, setSets] = useState<StudySet[]>([]); const [error, setError] = useState('');
   useEffect(() => { api<StudySet[]>('/geometry/my').then(setSets).catch(e => setError(errorText(e))); }, []);
@@ -326,10 +239,16 @@ export function GeometrySelect({ back, open }: { back: () => void; open: (id: st
 
 export function GeometryStudent({ id, back }: { id: string; back: () => void }) {
   const [studySet, setStudySet] = useState<StudentSet | null>(null); const [index, setIndex] = useState(0);
-  const [events, setEvents] = useState<InkEvent[]>([]); const [answer, setAnswer] = useState(''); const [savedAnswer, setSavedAnswer] = useState(''); const [tool, setTool] = useState<Brush | 'eraser'>('pen');
+  const [events, setEvents] = useState<InkEvent[]>([]); const [answer, setAnswer] = useState(''); const [savedAnswer, setSavedAnswer] = useState(''); const [tool, setTool] = useState<Brush | 'eraser' | 'move'>('pen');
   const [penColor, setPenColor] = useState('#173f5c'); const [highlighterColor, setHighlighterColor] = useState('#facc15');
   const [penWidth, setPenWidth] = useState(3); const [highlighterWidth, setHighlighterWidth] = useState(18);
-  const [pending, setPending] = useState<InkEvent | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [help, setHelp] = useState<Help | null>(null);
+  const [pendingCount, setPendingCount] = useState(0); const [saveError, setSaveError] = useState('');
+  const [inkReady, setInkReady] = useState(false); const answerInput = useRef<HTMLTextAreaElement>(null);
+  const inkQueue = useRef<OrderedInkQueue<{ setId: string; problemId: string; event: InkEvent }> | null>(null);
+  if (!inkQueue.current) inkQueue.current = new OrderedInkQueue(job => post(`/geometry/sets/${job.setId}/problems/${job.problemId}/events`, job.event),
+    (count, failure) => { setPendingCount(count); setSaveError(failure ? errorText(failure) : ''); });
+  const pending = pendingCount > 0;
+  const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [help, setHelp] = useState<Help | null>(null);
   const helpRequestInFlight = useRef(false);
   useEffect(() => {
     if (!pending && answer === savedAnswer) return;
@@ -343,14 +262,20 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
     setIndex(pendingRating >= 0 ? pendingRating : 0);
   }).catch(e => setError(errorText(e))); }, [id]);
   const problem = studySet?.problems[index];
-  useEffect(() => { if (!problem) return; setEvents([]); setAnswer(problem.answer || ''); setSavedAnswer(problem.answer || ''); setHelp(problem.help || null); setError(''); setNotice(''); api<InkEvent[]>(`/geometry/sets/${id}/problems/${problem.id}/events`).then(setEvents).catch(e => setError(errorText(e))); }, [id, problem?.id]);
-  async function saveEvent(item: InkEvent) {
-    if (!problem || problem.submitted_at) return;
-    setPending(item); setError('');
-    try {
-      await post(`/geometry/sets/${id}/problems/${problem.id}/events`, item);
-      setEvents(current => [...current, item]); setPending(null);
-    } catch (e) { setError(`손글씨를 저장하지 못했습니다: ${errorText(e)}`); }
+  useEffect(() => {
+    if (!problem) return;
+    let active = true;
+    setInkReady(false); setEvents([]); setAnswer(problem.answer || ''); setSavedAnswer(problem.answer || '');
+    setHelp(problem.help || null); setError(''); setNotice(''); setSaveError('');
+    api<InkEvent[]>(`/geometry/sets/${id}/problems/${problem.id}/events`).then(items => {
+      if (active) { setEvents(orderInkEvents(items)); setInkReady(true); }
+    }).catch(e => { if (active) setError(`손글씨 기록을 불러오지 못했습니다: ${errorText(e)}. 문제를 다시 열어 주세요.`); });
+    return () => { active = false; };
+  }, [id, problem?.id]);
+  function saveEvent(item: InkEvent) {
+    if (!problem || problem.submitted_at || !inkReady) return;
+    setEvents(current => [...current, item]);
+    inkQueue.current!.push({ setId: id, problemId: problem.id, event: item });
   }
   async function saveAnswer() {
     if (!problem) return false; setBusy(true); setError('');
@@ -361,7 +286,7 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
     } catch (e) { setError(errorText(e)); return false; } finally { setBusy(false); }
   }
   async function navigate(next?: number) {
-    if (pending || busy) return;
+    if (inkQueue.current!.pending || busy) return;
     if (studySet?.kind === 'formative' && problem?.submitted_at && !problem.helpfulness_rating) {
       setError('제출한 문제의 도움 정도를 먼저 응답하세요.'); return;
     }
@@ -369,7 +294,7 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
     if (next === undefined) back(); else setIndex(next);
   }
   async function askHelp() {
-    if (!problem || pending || busy || problem.help || problem.submitted_at || helpRequestInFlight.current) return;
+    if (!problem || inkQueue.current!.pending || busy || problem.help || problem.submitted_at || helpRequestInFlight.current) return;
     helpRequestInFlight.current = true;
     try {
       if (answer !== savedAnswer && !(await saveAnswer())) return;
@@ -389,7 +314,7 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
     } finally { helpRequestInFlight.current = false; }
   }
   async function submitProblem() {
-    if (!problem || pending || busy || problem.submitted_at || !answer.trim() || (studySet?.kind === 'formative' && !problem.help)) return;
+    if (!problem || inkQueue.current!.pending || busy || problem.submitted_at || !answer.trim() || (studySet?.kind === 'formative' && !problem.help)) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const submitted = await post<{ answer: string; submitted_at: string }>(`/geometry/sets/${id}/problems/${problem.id}/submit`, { answer });
@@ -414,11 +339,11 @@ export function GeometryStudent({ id, back }: { id: string; back: () => void }) 
   if (!studySet || !problem) return <main className="page"><button className="back" onClick={back}>← 세트 선택</button>{error || '문제를 불러오는 중…'}</main>;
   const inkStyle: InkStyle = tool === 'highlighter' ? { brush: 'highlighter', color: highlighterColor, stroke_width: highlighterWidth } : { brush: 'pen', color: penColor, stroke_width: penWidth };
   const inkLocked = !!problem.submitted_at;
-  return <main className="page geometry-page geometry-solve"><button className="back" disabled={!!pending || busy || (studySet.kind === 'formative' && !!problem.submitted_at && !problem.helpfulness_rating)} onClick={() => void navigate()}>← 세트 선택</button><div className="geometry-solve-head"><div><p className="section-label">{studySet.kind === 'formative' ? '형성평가' : '총괄평가'} · {studySet.name}</p><h1>{index + 1} / {studySet.problems.length}번 문제</h1></div><div className="geometry-tools" role="group" aria-label="그리기 도구"><button className={tool === 'pen' ? 'primary' : 'secondary'} aria-pressed={tool === 'pen'} disabled={inkLocked} onClick={() => setTool('pen')}>펜</button><button className={tool === 'highlighter' ? 'primary' : 'secondary'} aria-pressed={tool === 'highlighter'} disabled={inkLocked} onClick={() => setTool('highlighter')}>형광펜</button><button className={tool === 'eraser' ? 'primary' : 'secondary'} aria-pressed={tool === 'eraser'} disabled={inkLocked} onClick={() => setTool('eraser')}>지우개</button></div></div>
-    {tool !== 'eraser' && <div className="geometry-brush-controls"><label>색상<input type="color" disabled={inkLocked} value={inkStyle.color} onChange={e => tool === 'highlighter' ? setHighlighterColor(e.target.value) : setPenColor(e.target.value)} /></label><label>굵기 <strong>{inkStyle.stroke_width}px</strong><input type="range" disabled={inkLocked} min={tool === 'highlighter' ? 6 : 1} max={tool === 'highlighter' ? 48 : 20} value={inkStyle.stroke_width} onChange={e => tool === 'highlighter' ? setHighlighterWidth(Number(e.target.value)) : setPenWidth(Number(e.target.value))} /></label></div>}
+  return <main className="page geometry-page geometry-solve"><button className="back" disabled={!!pending || busy || (studySet.kind === 'formative' && !!problem.submitted_at && !problem.helpfulness_rating)} onClick={() => void navigate()}>← 세트 선택</button><div className="geometry-solve-head"><div><p className="section-label">{studySet.kind === 'formative' ? '형성평가' : '총괄평가'} · {studySet.name}</p><h1>{index + 1} / {studySet.problems.length}번 문제</h1></div><div className="geometry-tools" role="group" aria-label="그리기 도구"><button className={tool === 'pen' ? 'primary' : 'secondary'} aria-pressed={tool === 'pen'} disabled={inkLocked} onClick={() => setTool('pen')}>펜</button><button className={tool === 'highlighter' ? 'primary' : 'secondary'} aria-pressed={tool === 'highlighter'} disabled={inkLocked} onClick={() => setTool('highlighter')}>형광펜</button><button className={tool === 'eraser' ? 'primary' : 'secondary'} aria-pressed={tool === 'eraser'} disabled={inkLocked} onClick={() => setTool('eraser')}>지우개</button><button className={tool === 'move' ? 'primary' : 'secondary'} aria-pressed={tool === 'move'} onClick={() => setTool('move')}>이동</button></div></div>
+    <div className="geometry-brush-controls">{tool === 'pen' || tool === 'highlighter' ? <><label>색상<input type="color" disabled={inkLocked} value={inkStyle.color} onChange={e => tool === 'highlighter' ? setHighlighterColor(e.target.value) : setPenColor(e.target.value)} /></label><label>굵기 <strong>{inkStyle.stroke_width}px</strong><input type="range" disabled={inkLocked} min={tool === 'highlighter' ? 6 : 1} max={tool === 'highlighter' ? 48 : 20} value={inkStyle.stroke_width} onChange={e => tool === 'highlighter' ? setHighlighterWidth(Number(e.target.value)) : setPenWidth(Number(e.target.value))} /></label></> : <p className="hint">{tool === 'eraser' ? '지우개를 드래그하면 닿은 획 전체가 지워집니다.' : '풀이 위를 위아래로 움직여 화면을 이동하세요. 이동 중에는 필기가 기록되지 않습니다.'}</p>}</div>
     <div className="geometry-question-nav">{studySet.problems.map((item, number) => <button key={item.id} className={number === index ? 'active' : ''} disabled={!!pending || busy || (studySet.kind === 'formative' && !!problem.submitted_at && !problem.helpfulness_rating)} onClick={() => void navigate(number)}>{number + 1}번{item.submitted_at ? ' ✓' : ''}</button>)}</div>
-    {error && <p className="error" role="alert">{error}</p>}{pending && <button className="secondary" onClick={() => void saveEvent(pending)}>저장 다시 시도</button>}{notice && <p className="success">{notice}</p>}
-    <div className="geometry-solve-grid"><section className="geometry-paper"><Worksheet key={problem.id} problem={problem} events={events} tool={tool} inkStyle={inkStyle} boxes={help?.boxes || []} disabled={!!pending || busy || inkLocked} onEvent={item => void saveEvent(item)} />{problem.help && !problem.submitted_at && <p className="hint">받은 도움을 참고하여 풀이를 계속 작성할 수 있습니다.</p>}</section><aside className="geometry-sidebar"><section className="panel"><h2>정답 작성</h2><label>최종 정답<textarea rows={4} value={answer} disabled={!!problem.submitted_at} onChange={e => { setAnswer(e.target.value); setNotice(''); }} placeholder="정답을 입력하세요" /></label><button className="primary" disabled={busy || !!pending || !!problem.submitted_at || !answer.trim() || (studySet.kind === 'formative' && !problem.help)} onClick={() => void submitProblem()}>{problem.submitted_at ? '제출 완료' : '문제 제출'}</button><p className="hint">{problem.submitted_at ? `제출 시각: ${time(problem.submitted_at)}` : studySet.kind === 'formative' && !problem.help ? '도움을 받아야 제출할 수 있습니다. 손글씨는 획마다 자동 저장됩니다.' : '도움을 받았습니다. 정답을 입력하고 제출하세요.'}</p></section>
+    <div className="geometry-save-bar"><span role="status">{saveError ? '자동 저장이 중단되었습니다.' : pending ? `자동 저장 중 · ${pendingCount}개 대기` : inkReady ? '손글씨가 자동 저장됩니다.' : '손글씨 기록을 불러오는 중…'}</span><button type="button" className="secondary" style={{ visibility: saveError ? 'visible' : 'hidden' }} disabled={!saveError} onClick={() => inkQueue.current!.retry()}>저장 다시 시도</button><div className="geometry-message-slot">{(saveError || error) ? <p className="error" role="alert">{saveError || error}</p> : notice ? <p className="success">{notice}</p> : null}</div></div>
+    <div className="geometry-solve-grid"><section className="geometry-paper"><div className="geometry-worksheet-area"><Worksheet key={problem.id} problem={problem} events={events} tool={tool} inkStyle={inkStyle} boxes={help?.boxes || []} layout={problem.worksheet_layout} legacy={problem.legacy_worksheet} disabled={!!saveError || busy || inkLocked || !inkReady} onEvent={saveEvent} /><aside className="geometry-scroll-rail" aria-label="화면 이동 전용 영역"><button type="button" aria-label="화면 위로 이동" onClick={() => window.scrollBy({ top: -window.innerHeight * .65, behavior: 'smooth' })}>↑</button><span>화면 이동</span><small>여기를<br />위아래로<br />밀어 주세요</small><button type="button" aria-label="화면 아래로 이동" onClick={() => window.scrollBy({ top: window.innerHeight * .65, behavior: 'smooth' })}>↓</button></aside></div>{problem.help && !problem.submitted_at && <p className="hint">받은 도움을 참고하여 풀이를 계속 작성할 수 있습니다.</p>}</section><aside className="geometry-sidebar"><section className="panel"><h2>정답 작성</h2><label>최종 정답<textarea ref={answerInput} rows={4} value={answer} lang="ko" inputMode="text" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-describedby="geometry-answer-instructions" onPointerDown={event => { if (event.pointerType === 'pen') event.preventDefault(); }} disabled={!!problem.submitted_at} onChange={e => { setAnswer(e.target.value); setNotice(''); }} placeholder="키보드로 최종 정답을 입력하세요" /></label><p id="geometry-answer-instructions" className="hint">최종 정답은 키보드로 입력해 주세요. 손글씨는 왼쪽 풀이 공간에 작성합니다.</p><button type="button" className="secondary" disabled={!!problem.submitted_at} onClick={() => answerInput.current?.focus()}>키보드로 입력</button><button className="primary" disabled={busy || !!pending || !!problem.submitted_at || !answer.trim() || (studySet.kind === 'formative' && !problem.help)} onClick={() => void submitProblem()}>{problem.submitted_at ? '제출 완료' : '문제 제출'}</button><p className="hint">{problem.submitted_at ? `제출 시각: ${time(problem.submitted_at)}` : studySet.kind === 'formative' && !problem.help ? '도움을 받아야 제출할 수 있습니다. 손글씨는 획마다 자동 저장됩니다.' : studySet.kind === 'formative' ? '도움을 받았습니다. 정답을 입력하고 제출하세요.' : '정답을 입력하고 제출하세요. 손글씨는 획마다 자동 저장됩니다.'}</p></section>
       {studySet.kind === 'formative' && <section className="panel"><h2>도움받기</h2><button className="secondary" disabled={busy || !!pending || !!problem.help || !!problem.submitted_at} onClick={() => void askHelp()}>{problem.help ? '도움 받음' : '도움받기'}</button>{busy && !problem.help && <p className="hint" role="status">손글씨와 풀이를 분석하는 중…</p>}{problem.help && <div className="geometry-help" role="status"><MathText value={problem.help.message} />{problem.help.image_url && <GeometryImage assetId={problem.help.image_url} alt="현재 풀이 단계의 이미지 스캐폴딩" />}<small>제공 시각 {time(problem.help.provided_at)}</small></div>}<p className="hint">배정된 도움은 한 문제에서 한 번만 받을 수 있습니다.</p></section>}
       {studySet.kind === 'formative' && problem.submitted_at && <section className="panel"><h2>도움 정도 응답</h2><p>이 문제에서 받은 도움이 얼마나 도움이 되었나요?</p>{problem.helpfulness_rating ? <p className="success">{problem.helpfulness_rating}점으로 응답했습니다.</p> : <div className="geometry-rating-options">{(['전혀 도움 안 됨', '별로 도움 안 됨', '도움이 됨', '매우 도움됨'] as const).map((label, rating) => <button className="secondary" key={rating} disabled={busy} onClick={() => void rateHelpfulness((rating + 1) as 1 | 2 | 3 | 4)}>{rating + 1}점 · {label}</button>)}</div>}</section>}
       </aside></div>
@@ -431,7 +356,17 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [detail, setDetail] = useState<GeometryDetail | null>(null);
   const [error, setError] = useState('');
-  const [replay, setReplay] = useState(0);
+  const [replay, setReplay] = useState(0); const [playing, setPlaying] = useState(false); const [speed, setSpeed] = useState(1);
+  const duration = detail ? replayBounds(detail.events).duration : 0;
+  useEffect(() => {
+    if (!playing || !detail || !duration) return;
+    let frameId = 0; const started = performance.now() - replay / speed;
+    const tick = (stamp: number) => {
+      const next = Math.min(duration, (stamp - started) * speed); setReplay(next);
+      if (next >= duration) setPlaying(false); else frameId = requestAnimationFrame(tick);
+    };
+    frameId = requestAnimationFrame(tick); return () => cancelAnimationFrame(frameId);
+  }, [playing, speed, detail, duration]);
   const [showChunks, setShowChunks] = useState(false);
   const [selectedChunkId, setSelectedChunkId] = useState('');
   const detailRequest = useRef(0);
@@ -452,19 +387,19 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
   function changeSelection(setId: string, studentId: string) {
     detailRequest.current += 1;
     setSelectedSetId(setId); setSelectedStudentId(studentId);
-    setDetail(null); setShowChunks(false); setSelectedChunkId(''); setError('');
+    setDetail(null); setPlaying(false); setShowChunks(false); setSelectedChunkId(''); setError('');
   }
   async function show(attemptId: string) {
     const request = ++detailRequest.current;
-    setError(''); setDetail(null);
+    setError(''); setDetail(null); setPlaying(false);
     try {
       const item = await api<GeometryDetail>(`/geometry/groups/${groupId}/attempts/${attemptId}`);
       if (request !== detailRequest.current) return;
-      setDetail(item); setReplay(item.events.length); setShowChunks(false); setSelectedChunkId('');
+      setDetail({ ...item, events: orderInkEvents(item.events) }); setReplay(replayBounds(item.events).duration); setShowChunks(false); setSelectedChunkId('');
     } catch (e) { if (request === detailRequest.current) setError(errorText(e)); }
   }
 
-  return <main className="page geometry-page">
+  return <main className="page geometry-page geometry-results">
     <button className="back" onClick={back}>← 실험 선택으로</button>
     <div className="page-intro compact"><p className="section-label">기하 문제 풀이{groupName ? ` · ${groupName}` : ''}</p><h1>학생 풀이 현황</h1><p>평가와 학생을 선택해 문제별 풀이와 청크를 확인합니다.</p></div>
     {error && <p className="error" role="alert">{error}</p>}
@@ -484,14 +419,14 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
       <section className="panel"><h2>풀이 상세</h2>{detail ? <>
         <p>정답: {detail.attempt.answer || '미입력'} · 저장: {time(detail.attempt.answer_saved_at)}</p>
         <p>획 {detail.events.filter(item => item.type === 'stroke').length}개 · 지움 {detail.events.filter(item => item.type === 'erase').length}회</p>
-        <label>시간순 재생 · {replay} / {detail.events.length}개 이벤트<input type="range" min="0" max={detail.events.length} value={replay} onChange={e => setReplay(Number(e.target.value))} /></label>
-        <div className="geometry-chunk-actions"><button type="button" className="secondary" onClick={() => { setShowChunks(current => !current); setReplay(detail.events.length); }}>{showChunks ? '청크 박스 숨기기' : '청크 박스 보기'}</button><small>최종 남은 펜 획 기준 · {detail.chunks.length}개 청크</small></div>
-        <div className="geometry-replay"><Worksheet problem={detail.problem} events={detail.events.slice(0, replay)} chunks={showChunks && replay === detail.events.length ? detail.chunks : []} selectedChunkId={selectedChunkId} disabled /></div>
+        <div className="geometry-replay-controls"><button type="button" className="primary" disabled={!duration} onClick={() => { if (!playing && replay >= duration) setReplay(0); setPlaying(current => !current); }}>{playing ? '일시정지' : '재생'}</button><button type="button" className="secondary" disabled={!duration} onClick={() => { setPlaying(false); setReplay(0); }}>처음으로</button><button type="button" className="secondary" disabled={!duration} onClick={() => { setPlaying(false); setReplay(duration); }}>마지막으로</button><label>재생 속도<select value={speed} onChange={e => setSpeed(Number(e.target.value))}><option value={.5}>0.5배</option><option value={1}>1배</option><option value={2}>2배</option><option value={4}>4배</option></select></label></div><label>작성 시간 · {(replay / 1000).toFixed(1)} / {(duration / 1000).toFixed(1)}초<input aria-label="풀이 재생 시점" type="range" min="0" max={duration || 1} step="1" value={replay} disabled={!duration} onChange={e => { setPlaying(false); setReplay(Number(e.target.value)); }} /></label>{detail.legacy_worksheet && <p className="hint">이전 풀이에는 원래 화면 크기가 저장되지 않아 문제 글·그림과 손글씨 위치에 차이가 있을 수 있습니다.</p>}
+        <div className="geometry-chunk-actions"><button type="button" className="secondary" onClick={() => { setShowChunks(current => !current); setPlaying(false); setReplay(duration); }}>{showChunks ? '청크 박스 숨기기' : '청크 박스 보기'}</button><small>최종 남은 펜 획 기준 · {detail.chunks.length}개 청크</small></div>
+        <div className="geometry-replay"><Worksheet key={detail.attempt.id} problem={detail.problem} events={inkAtTime(detail.events, replay)} chunks={showChunks && replay >= duration ? detail.chunks : []} selectedChunkId={selectedChunkId} layout={detail.worksheet_layout} legacy={detail.legacy_worksheet} disabled /></div>
         <h3>청크 분리 결과</h3>
         <p className="hint">펜 획 사이에 {detail.chunk_rules.idle_ms / 1000}초 이상 쉬고, 다음 획의 박스가 직전 획에서 정규화 거리 {detail.chunk_rules.box_gap}보다 멀면 새 청크입니다. 지운 획과 형광펜은 제외합니다. 박스는 전체 재생에서 표시됩니다.</p>
         <div className="geometry-chunk-list">{detail.chunks.map((chunk, number) => {
           const transcript = detail.helps.flatMap(item => item.transcriptions || []).find(item => item.chunk_id === chunk.id);
-          return <button type="button" className={selectedChunkId === chunk.id ? 'selected' : ''} key={chunk.id} onClick={() => { setSelectedChunkId(chunk.id); setShowChunks(true); setReplay(detail.events.length); }}>
+          return <button type="button" className={selectedChunkId === chunk.id ? 'selected' : ''} key={chunk.id} onClick={() => { setSelectedChunkId(chunk.id); setShowChunks(true); setPlaying(false); setReplay(duration); }}>
             <strong>청크 {number + 1} · 획 {chunk.stroke_ids.length}개</strong>
             <small>{time(chunk.started_at)} → {time(chunk.ended_at)}</small>
             <small>{number === 0 ? '첫 유효 펜 획' : `이전 청크에서 ${((chunk.gap_ms || 0) / 1000).toFixed(1)}초 · 거리 ${(chunk.box_distance || 0).toFixed(3)}`}</small>

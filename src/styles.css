@@ -91,6 +91,24 @@
 .mccba-interview-submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 @media(max-width:900px){.mccba-interview-workspace{height:auto;grid-template-columns:1fr}.mccba-interview-reference{grid-template-rows:auto auto}.mccba-reference-scroll{max-height:36dvh}.mccba-interview-workspace .mccba-interview{min-height:580px}.mccba-conversation{min-height:240px;max-height:55dvh}}
 /* Shared management boards: browse first, then open one editor or record. */
+/* Keep input and review on the same logical worksheet, scaled as one surface. */
+.geometry-worksheet-frame{position:relative;width:100%;min-width:0;touch-action:pan-y pinch-zoom;overflow:hidden;background:#fff}
+.geometry-sheet--fixed{position:absolute;left:0;top:0;min-height:0;transform-origin:top left;border:0;border-radius:0;box-shadow:none}
+.geometry-sheet--fixed .geometry-sheet-content{min-height:0;height:auto;padding:36px;font-size:16px}
+.geometry-sheet--fixed .geometry-stem{font-size:18px;line-height:1.9}
+.geometry-sheet--fixed .geometry-work-label{font-size:14px}
+.geometry-sheet-loading{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:24px;background:rgba(244,248,251,.88);color:#506b7b;pointer-events:none}
+.geometry-save-bar{height:80px;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:40px 34px;gap:0 12px;align-items:center;margin:8px 0 12px;padding:0 8px;font-size:.85rem;border-top:1px solid #dce8ed;border-bottom:1px solid #dce8ed}
+.geometry-save-bar>button{padding:7px 12px;font-size:.8rem}.geometry-message-slot{grid-column:1/-1;max-height:32px;overflow:auto}.geometry-message-slot p{margin:0;font-size:.82rem;line-height:1.5}
+.geometry-solve .geometry-brush-controls{height:72px;min-height:72px;box-sizing:border-box;margin-bottom:8px;align-items:center;overflow:auto}.geometry-brush-controls>.hint{margin:0;font-size:.85rem}
+.geometry-worksheet-area{display:grid;grid-template-columns:minmax(0,1fr) 66px;gap:10px;align-items:start}
+.geometry-scroll-rail{position:sticky;top:18px;display:flex;flex-direction:column;align-items:center;gap:18px;padding:12px 4px;background:#edf4f8;border:1px solid #c8d7e1;color:#506b7b;touch-action:pan-y pinch-zoom;user-select:none;min-height:270px;text-align:center}
+.geometry-scroll-rail span{font-size:.8rem;font-weight:700}.geometry-scroll-rail small{font-size:.7rem;line-height:1.8}.geometry-scroll-rail button{width:42px;min-height:42px;border:1px solid #c8d7e1;background:#fff;border-radius:6px;color:#235a91;font-size:1.2rem}
+.geometry-results .geometry-grid{grid-template-columns:minmax(280px,.65fr) minmax(0,1.35fr)}
+.geometry-replay{max-height:70dvh;scrollbar-gutter:stable;background:#edf4f8}.geometry-replay .geometry-sheet,.geometry-replay .geometry-sheet-content{min-height:820px}.geometry-replay .geometry-sheet--fixed,.geometry-replay .geometry-sheet--fixed .geometry-sheet-content{min-height:0}
+.geometry-replay-controls{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:16px 0}.geometry-replay-controls button{min-height:42px}.geometry-replay-controls>label{max-width:120px;font-size:.8rem}
+@media(max-width:1000px){.geometry-results .geometry-grid{grid-template-columns:1fr}}
+@media(max-width:620px){.geometry-worksheet-area{grid-template-columns:minmax(0,1fr) 48px;gap:5px}.geometry-scroll-rail{min-height:240px;gap:14px}.geometry-scroll-rail button{width:36px}.geometry-scroll-rail span{font-size:.7rem}.geometry-replay .legacy .geometry-sheet,.geometry-replay .legacy .geometry-sheet-content{min-height:650px}.geometry-save-bar{font-size:.75rem}}
 .geometry-problem-picker .data-board{margin-top:16px}.geometry-problem-picker .board-toolbar{display:grid;grid-template-columns:repeat(3,minmax(150px,1fr))}.geometry-problem-picker .board-search{grid-column:1/-1}.geometry-problem-picker .board-actions{font-size:.85rem;color:#506b7b}.picker-preview{margin-top:8px;font-size:.85rem;max-width:65ch}.picker-preview summary{cursor:pointer;color:#235a91}.picker-preview[open] summary{margin-bottom:10px}.picker-preview .math-text{line-height:1.8}.geometry-set-order>div>span{flex:1;min-width:0}.geometry-set-order>div .text-button{white-space:nowrap}
 .modeling-set-slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}.modeling-set-slots button{display:flex;flex-direction:column;gap:8px;border:1px solid #c8d7e1;background:#fff;text-align:left;padding:14px;color:#506b7b;border-radius:8px;min-width:0}.modeling-set-slots button span{font-size:.85rem;line-height:1.5;overflow-wrap:anywhere}.modeling-set-slots button.active{border:2px solid #235a91;background:#edf4f8;color:#183143}.picker-slot-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0;font-size:.9rem}.picker-preview>div{margin:14px 0}.modeling-set-picker .board-table{min-width:600px}
 @media(max-width:700px){.modeling-set-slots{grid-template-columns:repeat(2,minmax(0,1fr))}}
