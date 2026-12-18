@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, downloadMccbaExample, mccbaAudioBlob, mccbaImageBlob, post } from './client';
 import { MathText } from './MathText';
-import { DataBoard, EditorNavigation, SearchSelect } from './AdminUI';
+import { ChoiceList, DataBoard, EditorNavigation, SearchSelect } from './AdminUI';
 
 type ProblemItem = { id: string; title: string; status: string };
 type ProblemRecord = { id: string; title: string; schema: { problem_id: string; title: string; stem: string; stem_math?: string; hints: string[] }; image_path?: string; created_at: string };
-type AssignmentGroup = { id: string; name: string; enabled: boolean };
+type AssignmentGroup = { id: string; name: string; enabled: boolean; problem_ids: string[] };
 type Segment = { id: string; text: string; source: 'realtime' | 'manual' | 'file_recovery' };
 type Question = { id: string; order: number; factor: string; text: string; status: string; followup_count: number };
 type Turn = { id: string; question_id: string; role: 'assistant' | 'student'; text: string; kind: string };
@@ -87,6 +87,8 @@ function InterviewWorkspace({ session, problemId, answer, busy, setAnswer, submi
 export function MccbaEditor({ back, isAdmin }: { back: () => void; isAdmin: boolean }) {
   const [tab, setTab] = useState<'problems' | 'upload' | 'groups'>('problems');
   const [selectedProblem, setSelectedProblem] = useState('');
+  const [selectedGroup, setSelectedGroup] = useState('');
+  const [assignedProblemIds, setAssignedProblemIds] = useState<string[]>([]);
   const [assignmentFilter, setAssignmentFilter] = useState('');
   const [problems, setProblems] = useState<ProblemRecord[]>([]);
   const [groups, setGroups] = useState<AssignmentGroup[]>([]);
@@ -96,7 +98,7 @@ export function MccbaEditor({ back, isAdmin }: { back: () => void; isAdmin: bool
   const refresh = useCallback(() => api<ProblemRecord[]>('/mccba/editor').then(setProblems), []);
   const refreshGroups = useCallback(() => api<AssignmentGroup[]>('/mccba/groups').then(setGroups), []);
   useEffect(() => { void refresh().catch(e => setError(errorText(e))); }, [refresh]);
-  useEffect(() => { if (isAdmin && tab === 'groups') void refreshGroups().catch(e => setError(errorText(e))); }, [refreshGroups, isAdmin, tab]);
+  useEffect(() => { if (tab === 'groups') void refreshGroups().catch(e => setError(errorText(e))); }, [refreshGroups, tab]);
   async function upload(file: File) {
     setBusy(true); setError(''); setNotice('');
     try {
@@ -130,10 +132,23 @@ export function MccbaEditor({ back, isAdmin }: { back: () => void; isAdmin: bool
       await refreshGroups(); setNotice(`${group.name} 그룹의 MCCBA 배정을 ${group.enabled ? '해제' : '설정'}했습니다.`);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
+  function editAssignment(group: AssignmentGroup) {
+    setSelectedGroup(group.id); setAssignedProblemIds([...group.problem_ids]); setError(''); setNotice('');
+  }
+  async function saveAssignment(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedGroup) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await api(`/mccba/groups/${encodeURIComponent(selectedGroup)}/problems`, { method: 'PUT', body: JSON.stringify({ problem_ids: assignedProblemIds }) });
+      await refreshGroups(); setSelectedGroup(''); setNotice(`${assignedProblemIds.length}개 문제의 그룹 배정을 저장했습니다.`);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
   const selected = problems.find(item => item.id === selectedProblem);
-  return <main className="page mccba-page management-page"><button className="back" onClick={back}>← 실험 선택으로</button>
+  const assignmentGroup = groups.find(group => group.id === selectedGroup);
+  return <main className="page mccba-page management-page"><button className="back" disabled={busy} onClick={back}>← 실험 선택으로</button>
     <div className="page-intro compact"><p className="section-label">MCCBA 데이터 관리</p><h1>문제와 참여 그룹</h1><p>문제를 검색하고 필요한 그룹의 배정을 관리합니다.</p></div>
-    <nav className="tabs" aria-label="MCCBA 관리"><button className={tab === 'problems' ? 'active' : ''} onClick={() => setTab('problems')}>문제 게시판</button><button className={tab === 'upload' ? 'active' : ''} onClick={() => setTab('upload')}>문제 등록</button>{isAdmin && <button className={tab === 'groups' ? 'active' : ''} onClick={() => setTab('groups')}>참여 그룹</button>}</nav>
+    <nav className="tabs" aria-label="MCCBA 관리"><button disabled={busy} className={tab === 'problems' ? 'active' : ''} onClick={() => setTab('problems')}>문제 게시판</button><button disabled={busy} className={tab === 'upload' ? 'active' : ''} onClick={() => setTab('upload')}>문제 등록</button><button disabled={busy} className={tab === 'groups' ? 'active' : ''} onClick={() => setTab('groups')}>그룹별 문제 배정</button></nav>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="success" role="status">{notice}</p>}
     {tab === 'upload' && <section className="panel mccba-editor-panel"><h2>문제 추가</h2><p className="hint">schema_version 1.2.0 구조를 사용합니다. problem_id는 문제마다 달라야 하며 힌트는 정확히 4개가 필요합니다.</p>
       <div className="mccba-actions"><button className="secondary" onClick={() => void example()}>예시 데이터 구조 다운받기</button><label className="mccba-file">JSON 파일 업로드<input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const file = e.target.files?.[0]; if (file) void upload(file); e.currentTarget.value = ''; }} /></label></div>
@@ -143,9 +158,25 @@ export function MccbaEditor({ back, isAdmin }: { back: () => void; isAdmin: bool
         { label: '문제', render: item => <button className="board-title-button" onClick={() => setSelectedProblem(item.id)}>{item.title}</button> }, { label: '문제 ID', render: item => <span className="board-clamp">{item.id}</span> },
         { label: '그림', render: item => item.image_path ? '등록됨' : '없음' }, { label: '등록일', render: item => localTime(item.created_at) }, { label: '관리', render: item => <button className="text-button" onClick={() => setSelectedProblem(item.id)}>상세·이미지</button> },
       ]} />)}
-    {isAdmin && tab === 'groups' && <><p className="hint">배정한 그룹의 학생에게 등록된 MCCBA 문제 전체가 표시됩니다.</p><DataBoard title="MCCBA 참여 그룹" items={groups.filter(group => !assignmentFilter || group.enabled === (assignmentFilter === 'enabled'))} rowKey={group => group.id} searchText={group => group.name} filterKey={assignmentFilter} filters={<label>배정 상태<select value={assignmentFilter} onChange={e => setAssignmentFilter(e.target.value)}><option value="">전체 상태</option><option value="enabled">배정됨</option><option value="disabled">미배정</option></select></label>} columns={[
-      { label: '그룹', render: group => <strong>{group.name}</strong> }, { label: '상태', render: group => <span className={`status-pill ${group.enabled ? 'complete' : ''}`}>{group.enabled ? '배정됨' : '미배정'}</span> }, { label: '배정 관리', render: group => <button className="text-button" disabled={busy} onClick={() => void assign(group)}>{group.enabled ? '배정 해제' : 'MCCBA 배정'}</button> },
-    ]} /></>}
+    {tab === 'groups' && (assignmentGroup ? <>
+      <EditorNavigation editing title="그룹별 문제 배정" onList={() => { if (!busy) setSelectedGroup(''); }} />
+      <section className="panel mccba-editor-panel"><h2>{assignmentGroup.name} · 문제 배정</h2>
+        <p className="hint">선택한 문제만 이 그룹의 학생에게 표시됩니다. 선택하지 않은 문제의 기존 풀이 기록은 보존됩니다.</p>
+        {!assignmentGroup.enabled && <p className="hint">이 그룹은 MCCBA 미참여 상태입니다. 문제 배정을 저장한 뒤 관리자가 MCCBA 참여를 설정해야 학생이 문제를 볼 수 있습니다.</p>}
+        <form onSubmit={saveAssignment}>
+          <ChoiceList label="배정할 MCCBA 문제" options={problems.map(item => ({ value: item.id, label: item.title, detail: `${item.id} · ${item.schema.stem}` }))} selected={assignedProblemIds} disabled={busy} onToggle={id => setAssignedProblemIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])} />
+          <p className="hint">배정을 해제한 문제는 진행 중인 학생도 이어할 수 없습니다. 다시 배정하면 기존 풀이를 이어갑니다.</p>
+          <div className="mccba-actions"><button className="primary" disabled={busy}>{busy ? '저장 중…' : '문제 배정 저장'}</button><button type="button" className="secondary" disabled={busy || !assignedProblemIds.length} onClick={() => setAssignedProblemIds([])}>전체 선택 해제</button><button type="button" className="text-button" disabled={busy} onClick={() => setSelectedGroup('')}>취소</button></div>
+        </form>
+      </section>
+    </> : <><p className="hint">MCCBA 참여 그룹의 학생에게는 해당 그룹에 배정한 문제만 표시됩니다. 문제를 배정하지 않은 그룹에는 문제가 표시되지 않습니다.</p>
+      <DataBoard title="MCCBA 그룹별 문제 배정" items={groups.filter(group => !assignmentFilter || (assignmentFilter === 'assigned' ? group.problem_ids.length > 0 : assignmentFilter === 'unassigned' ? group.problem_ids.length === 0 : group.enabled === (assignmentFilter === 'enabled')))} rowKey={group => group.id} searchText={group => `${group.name} ${group.problem_ids.map(id => problems.find(item => item.id === id)?.title || id).join(' ')}`} filterKey={assignmentFilter} filters={<label>배정·참여 상태<select value={assignmentFilter} onChange={e => setAssignmentFilter(e.target.value)}><option value="">전체 상태</option><option value="assigned">문제 배정됨</option><option value="unassigned">문제 미배정</option><option value="enabled">MCCBA 참여</option><option value="disabled">MCCBA 미참여</option></select></label>} columns={[
+        { label: '그룹', render: group => <button className="board-title-button" disabled={busy} onClick={() => editAssignment(group)}>{group.name}</button> },
+        { label: 'MCCBA 참여', render: group => <span className={`status-pill ${group.enabled ? 'complete' : ''}`}>{group.enabled ? '참여' : '미참여'}</span> },
+        { label: '배정 문제', render: group => <span className="board-clamp">{group.problem_ids.length ? `${group.problem_ids.length}개 · ${group.problem_ids.map(id => problems.find(item => item.id === id)?.title || id).join(', ')}` : '미배정'}</span> },
+        { label: '관리', render: group => <><button className="text-button" disabled={busy} onClick={() => editAssignment(group)}>문제 배정</button>{isAdmin && <button className="text-button" disabled={busy} onClick={() => void assign(group)}>{group.enabled ? '참여 해제' : 'MCCBA 참여 설정'}</button>}</> },
+      ]} />
+    </>)}
   </main>;
 }
 
