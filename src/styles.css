@@ -98,6 +98,12 @@
 .geometry-sheet--fixed .geometry-stem{font-size:18px;line-height:1.9}
 .geometry-sheet--fixed .geometry-work-label{font-size:14px}
 .geometry-sheet-loading{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:24px;background:rgba(244,248,251,.88);color:#506b7b;pointer-events:none}
+.geometry-sheet--split{background:#fff}
+.geometry-region-heading{display:flex;flex-direction:column;gap:8px;margin-bottom:24px;color:#506b7b;font-size:16px;line-height:1.6}
+.geometry-region-heading strong{font-size:20px;color:#183143}
+.geometry-solution-notice{position:absolute;left:0;right:0;padding:22px 36px;box-sizing:border-box;background:#edf4f8;border-top:2px solid #c8d7e1;border-bottom:2px solid #235a91;color:#183143;pointer-events:none}
+.geometry-solution-notice strong{font-size:22px}.geometry-solution-notice p{font-size:18px;margin:8px 0;line-height:1.5}.geometry-solution-notice small{font-size:16px;color:#506b7b}
+.geometry-solution-surface{position:absolute;bottom:0;left:0;right:0;pointer-events:none;border-left:2px solid #c8d7e1;border-right:2px solid #c8d7e1;border-bottom:2px solid #c8d7e1}
 .geometry-save-bar{height:80px;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:40px 34px;gap:0 12px;align-items:center;margin:8px 0 12px;padding:0 8px;font-size:.85rem;border-top:1px solid #dce8ed;border-bottom:1px solid #dce8ed}
 .geometry-save-bar>button{padding:7px 12px;font-size:.8rem}.geometry-message-slot{grid-column:1/-1;max-height:32px;overflow:auto}.geometry-message-slot p{margin:0;font-size:.82rem;line-height:1.5}
 .geometry-solve .geometry-brush-controls{height:72px;min-height:72px;box-sizing:border-box;margin-bottom:8px;align-items:center;overflow:auto}.geometry-brush-controls>.hint{margin:0;font-size:.85rem}

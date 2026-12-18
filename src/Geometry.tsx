@@ -356,6 +356,8 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [detail, setDetail] = useState<GeometryDetail | null>(null);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true); const [reload, setReload] = useState(0);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [replay, setReplay] = useState(0); const [playing, setPlaying] = useState(false); const [speed, setSpeed] = useState(1);
   const duration = detail ? replayBounds(detail.events).duration : 0;
   useEffect(() => {
@@ -372,46 +374,58 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
   const detailRequest = useRef(0);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true); setError(''); setData(null); setDetail(null); setDetailLoading(false);
+    detailRequest.current += 1;
     api<NonNullable<typeof data>>(`/geometry/groups/${groupId}/results`).then(result => {
+      if (!active) return;
       const students = [...result.students].sort((a, b) =>
-        a.display_name.localeCompare(b.display_name, 'ko', { numeric: true }) || a.id.localeCompare(b.id));
+        (a.display_name || a.id).localeCompare(b.display_name || b.id, 'ko', { numeric: true }) || a.id.localeCompare(b.id));
+      const firstSetId = result.sets[0]?.id || '';
       setData({ ...result, students });
-      setSelectedSetId(result.sets[0]?.id || '');
-      setSelectedStudentId(students[0]?.id || '');
+      setSelectedSetId(firstSetId);
+      setSelectedStudentId(students.find(student => result.attempts.some(attempt => attempt.set_id === firstSetId && attempt.student_id === student.id))?.id || students[0]?.id || '');
       setDetail(null);
-    }).catch(e => setError(errorText(e)));
-  }, [groupId]);
+    }).catch(e => { if (active) setError(errorText(e)); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [groupId, reload]);
 
   const selectedSet = data?.sets.find(item => item.id === selectedSetId);
   const selectedStudent = data?.students.find(item => item.id === selectedStudentId);
   function changeSelection(setId: string, studentId: string) {
     detailRequest.current += 1;
     setSelectedSetId(setId); setSelectedStudentId(studentId);
-    setDetail(null); setPlaying(false); setShowChunks(false); setSelectedChunkId(''); setError('');
+    setDetail(null); setDetailLoading(false); setPlaying(false); setShowChunks(false); setSelectedChunkId(''); setError('');
   }
   async function show(attemptId: string) {
     const request = ++detailRequest.current;
-    setError(''); setDetail(null); setPlaying(false);
+    setError(''); setDetail(null); setDetailLoading(true); setPlaying(false);
     try {
       const item = await api<GeometryDetail>(`/geometry/groups/${groupId}/attempts/${attemptId}`);
       if (request !== detailRequest.current) return;
       setDetail({ ...item, events: orderInkEvents(item.events) }); setReplay(replayBounds(item.events).duration); setShowChunks(false); setSelectedChunkId('');
     } catch (e) { if (request === detailRequest.current) setError(errorText(e)); }
+    finally { if (request === detailRequest.current) setDetailLoading(false); }
   }
 
   return <main className="page geometry-page geometry-results">
     <button className="back" onClick={back}>← 실험 선택으로</button>
     <div className="page-intro compact"><p className="section-label">기하 문제 풀이{groupName ? ` · ${groupName}` : ''}</p><h1>학생 풀이 현황</h1><p>평가와 학생을 선택해 문제별 풀이와 청크를 확인합니다.</p></div>
     {error && <p className="error" role="alert">{error}</p>}
+    {loading ? <p role="status">학생 풀이 현황을 불러오는 중입니다…</p> : <button type="button" className="text-button" onClick={() => setReload(current => current + 1)}>현황 다시 불러오기</button>}
+    {!loading && data && (!data.sets.length || !data.students.length) && <p className="hint">{!data.sets.length ? '이 그룹에 배정된 기하 평가가 없습니다.' : '이 그룹에 등록된 학생이 없습니다.'}</p>}
     <div className="geometry-result-filters">
-      <SearchSelect label="평가" value={selectedSetId} onChange={value => changeSelection(value, selectedStudentId)} options={(data?.sets || []).map(item => ({ value: item.id, label: `${item.name} · ${item.kind === 'formative' ? '형성평가' : '총괄평가'}` }))} />
-      <SearchSelect label="학생" value={selectedStudentId} onChange={value => changeSelection(selectedSetId, value)} options={(data?.students || []).map(item => ({ value: item.id, label: item.display_name }))} />
+      <SearchSelect label="평가" disabled={loading} value={selectedSetId} onChange={value => changeSelection(value, selectedStudentId)} options={(data?.sets || []).map(item => ({ value: item.id, label: `${item.name} · ${item.kind === 'formative' ? '형성평가' : '총괄평가'}` }))} />
+      <SearchSelect label="학생" disabled={loading} value={selectedStudentId} onChange={value => changeSelection(selectedSetId, value)} options={(data?.students || []).map(item => {
+        const attempts = data?.attempts.filter(attempt => attempt.set_id === selectedSetId && attempt.student_id === item.id) || [];
+        return { value: item.id, label: `${item.display_name || item.id} · ${attempts.length ? `제출 ${attempts.filter(attempt => attempt.submitted_at).length}/${selectedSet?.problem_ids.length || 0} · 풀이 기록 ${attempts.length}문제` : '시작 전'}` };
+      })} />
     </div>
     <div className="geometry-grid">
       <DataBoard title="문제별 진행" items={selectedSet && selectedStudent ? selectedSet.problem_ids.map((problemId, number) => ({ problemId, number,
         attempt: data?.attempts.find(item => item.set_id === selectedSetId && item.student_id === selectedStudentId && item.problem_id === problemId),
         assigned: data?.allocations.find(item => item.set_id === selectedSetId && item.student_id === selectedStudentId && item.problem_id === problemId)?.kind,
-      })) : []} rowKey={item => item.problemId} filterKey={`${selectedSetId}:${selectedStudentId}`} searchPlaceholder="문제 번호 또는 진행 상태 검색" searchText={item => `${item.number + 1}번 ${item.attempt?.submitted_at ? '제출 완료' : item.attempt ? '풀이 중' : '시작 전'}`} empty="평가와 학생을 선택하세요." columns={[
+      })) : []} rowKey={item => item.problemId} filterKey={`${selectedSetId}:${selectedStudentId}`} searchPlaceholder="문제 번호 또는 진행 상태 검색" searchText={item => `${item.number + 1}번 ${item.attempt?.submitted_at ? '제출 완료' : item.attempt ? '풀이 중' : '시작 전'}`} empty={loading ? '학생 풀이 현황을 불러오는 중입니다…' : '평가와 학생을 선택하세요.'} columns={[
         { label: '문제', render: item => <><strong>{item.number + 1}번</strong><small>{item.attempt?.submitted_at ? '제출 완료' : item.attempt ? '풀이 중' : '시작 전'}</small></> },
         { label: '도움 기록', render: item => selectedSet?.kind === 'formative' ? <><small>배정: {item.assigned ? scaffoldLabel[item.assigned] : '없음'}</small><small>수령: {item.attempt?.help_kind ? scaffoldLabel[item.attempt.help_kind] || item.attempt.help_kind : '아직 없음'}</small>{item.attempt?.submitted_at && <small>도움 정도: {item.attempt.helpfulness_rating || '미응답'}</small>}</> : '총괄평가' },
         { label: '상세', render: item => <button className="text-button" disabled={!item.attempt} aria-pressed={detail?.attempt.id === item.attempt?.id} onClick={() => item.attempt && void show(item.attempt.id)}>풀이 보기</button> },
@@ -419,8 +433,9 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
       <section className="panel"><h2>풀이 상세</h2>{detail ? <>
         <p>정답: {detail.attempt.answer || '미입력'} · 저장: {time(detail.attempt.answer_saved_at)}</p>
         <p>획 {detail.events.filter(item => item.type === 'stroke').length}개 · 지움 {detail.events.filter(item => item.type === 'erase').length}회</p>
+        {detail.worksheet_layout?.version === 3 && <p className="hint">문제·그림 메모 {detail.events.filter(item => item.type === 'stroke' && item.area === 'problem').length}획 · 풀이 {detail.events.filter(item => item.type === 'stroke' && item.area === 'solution').length}획. 문제 메모는 저장·재생되며 힌트 분석에서는 제외됩니다.</p>}
         <div className="geometry-replay-controls"><button type="button" className="primary" disabled={!duration} onClick={() => { if (!playing && replay >= duration) setReplay(0); setPlaying(current => !current); }}>{playing ? '일시정지' : '재생'}</button><button type="button" className="secondary" disabled={!duration} onClick={() => { setPlaying(false); setReplay(0); }}>처음으로</button><button type="button" className="secondary" disabled={!duration} onClick={() => { setPlaying(false); setReplay(duration); }}>마지막으로</button><label>재생 속도<select value={speed} onChange={e => setSpeed(Number(e.target.value))}><option value={.5}>0.5배</option><option value={1}>1배</option><option value={2}>2배</option><option value={4}>4배</option></select></label></div><label>작성 시간 · {(replay / 1000).toFixed(1)} / {(duration / 1000).toFixed(1)}초<input aria-label="풀이 재생 시점" type="range" min="0" max={duration || 1} step="1" value={replay} disabled={!duration} onChange={e => { setPlaying(false); setReplay(Number(e.target.value)); }} /></label>{detail.legacy_worksheet && <p className="hint">이전 풀이에는 원래 화면 크기가 저장되지 않아 문제 글·그림과 손글씨 위치에 차이가 있을 수 있습니다.</p>}
-        <div className="geometry-chunk-actions"><button type="button" className="secondary" onClick={() => { setShowChunks(current => !current); setPlaying(false); setReplay(duration); }}>{showChunks ? '청크 박스 숨기기' : '청크 박스 보기'}</button><small>최종 남은 펜 획 기준 · {detail.chunks.length}개 청크</small></div>
+        <div className="geometry-chunk-actions"><button type="button" className="secondary" onClick={() => { setShowChunks(current => !current); setPlaying(false); setReplay(duration); }}>{showChunks ? '청크 박스 숨기기' : '청크 박스 보기'}</button><small>{detail.worksheet_layout?.version === 3 ? '풀이 영역의 ' : ''}최종 남은 펜 획 기준 · {detail.chunks.length}개 청크</small></div>
         <div className="geometry-replay"><Worksheet key={detail.attempt.id} problem={detail.problem} events={inkAtTime(detail.events, replay)} chunks={showChunks && replay >= duration ? detail.chunks : []} selectedChunkId={selectedChunkId} layout={detail.worksheet_layout} legacy={detail.legacy_worksheet} disabled /></div>
         <h3>청크 분리 결과</h3>
         <p className="hint">펜 획 사이에 {detail.chunk_rules.idle_ms / 1000}초 이상 쉬고, 다음 획의 박스가 직전 획에서 정규화 거리 {detail.chunk_rules.box_gap}보다 멀면 새 청크입니다. 지운 획과 형광펜은 제외합니다. 박스는 전체 재생에서 표시됩니다.</p>
@@ -434,8 +449,8 @@ export function GeometryResults({ groupId, groupName, back }: { groupId: string;
           </button>;
         })}{!detail.chunks.length && <p className="empty">남아 있는 펜 획이 없어 청크가 없습니다.</p>}</div>
         <h3>도움 이력</h3>{detail.helps.map(item => <div className="geometry-log" key={item.id}><strong>{scaffoldLabel[item.kind]} · {time(item.provided_at)}</strong><MathText value={item.message} />{item.current_step_id && <p>판단 단계: {item.current_step_id} · 선택 힌트: {item.selected_hint_id || "없음"}{item.hint_step_id ? ` (연결 단계 ${item.hint_step_id})` : ""}</p>}{item.image_url && <GeometryImage assetId={item.image_url} alt="제공된 이미지 스캐폴딩" />}</div>)}{!detail.helps.length && <p className="empty">도움 기록이 없습니다.</p>}
-        <h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.type === 'stroke' ? `획 (기록 좌표 ${item.points.length}개)` : '지우기'}</p>)}</div>
-      </> : <p className="empty">왼쪽에서 학생의 문제 기록을 선택하세요.</p>}</section>
+        <h3>작성·지우기 시간</h3><div className="geometry-event-list">{detail.events.map(item => <p key={item.id}>{time(item.started_at)} → {time(item.ended_at)} · {item.area === 'problem' ? '문제·그림 메모 · ' : item.area === 'solution' ? '풀이 · ' : ''}{item.type === 'stroke' ? `획 (기록 좌표 ${item.points.length}개)` : '지우기'}</p>)}</div>
+      </> : <p className="empty" role="status">{detailLoading ? '학생의 손글씨와 도움 기록을 불러오는 중입니다…' : '왼쪽에서 학생의 문제 기록을 선택하세요.'}</p>}</section>
     </div>
   </main>;
 }

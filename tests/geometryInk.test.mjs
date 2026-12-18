@@ -8,10 +8,29 @@ const source = readFileSync(new URL('../src/geometryInk.ts', import.meta.url), '
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const loaded = { exports: {} };
 new Function('module', 'exports', 'require', code)(loaded, loaded.exports, createRequire(import.meta.url));
-const { OrderedInkQueue, sweptStrokeHit, inkAtTime, liveStrokes } = loaded.exports;
+const { OrderedInkQueue, sweptStrokeHit, inkAtTime, liveStrokes, inkAreaAt } = loaded.exports;
 const stamp = value => new Date(1700000000000 + value).toISOString();
 const stroke = (id, points, start = 0, end = 1000) => ({ id, type: 'stroke', area: 'worksheet', points, started_at: stamp(start), ended_at: stamp(end) });
 const wait = () => new Promise(resolve => setImmediate(resolve));
+
+test('separated worksheet classifies notes, nonwriting instructions, and solution boundaries', () => {
+  const layout = { version: 3, width: 1000, height: 1600, solution_top: 600 };
+  assert.equal(inkAreaAt(layout, .1), 'problem');
+  assert.equal(inkAreaAt(layout, 450 / 1600), null);
+  assert.equal(inkAreaAt(layout, 599 / 1600), null);
+  assert.equal(inkAreaAt(layout, 600 / 1600), 'solution');
+  assert.equal(inkAreaAt(layout, 1), 'solution');
+  assert.equal(inkAreaAt(layout, 1.1), null);
+  assert.equal(inkAreaAt({ version: 2, width: 1000, height: 1400 }, .1), 'worksheet');
+});
+
+test('notes and solution retain their area through replay and erasing', () => {
+  const note = { ...stroke('note', [{ x: .1, y: .1, t: 0 }]), area: 'problem' };
+  const solution = { ...stroke('solution', [{ x: .1, y: .8, t: 0 }]), area: 'solution' };
+  const erase = { id: 'erase', type: 'erase', area: 'problem', stroke_id: 'note', points: [], started_at: stamp(2000), ended_at: stamp(2000) };
+  assert.deepEqual(liveStrokes(inkAtTime([note, solution, erase], 1000)).map(item => item.area), ['problem', 'solution']);
+  assert.deepEqual(liveStrokes(inkAtTime([note, solution, erase], 2000)).map(item => item.area), ['solution']);
+});
 
 test('slow saving accepts continuous input and sends strokes/erase in order', async () => {
   const sent = [], releases = [];

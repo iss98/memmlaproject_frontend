@@ -1,9 +1,17 @@
 export type Point = { x: number; y: number; t: number };
 export type Brush = 'pen' | 'highlighter';
 export type InkStyle = { brush: Brush; color: string; stroke_width: number };
-export type WorksheetLayout = { version: 2; width: number; height: number };
-export const DEFAULT_LAYOUT: WorksheetLayout = { version: 2, width: 1000, height: 1400 };
-export type InkEvent = { id: string; type: 'stroke' | 'erase'; area: 'worksheet'; points: Point[]; stroke_id?: string | null; started_at: string; ended_at: string; received_at?: string; worksheet_layout?: WorksheetLayout } & Partial<InkStyle>;
+export type WorksheetLayout = { version: 2; width: number; height: number } | { version: 3; width: number; height: number; solution_top: number };
+export const DEFAULT_LAYOUT: WorksheetLayout = { version: 3, width: 1000, height: 1600, solution_top: 600 };
+export const REGION_GAP = 150;
+export type InkArea = 'worksheet' | 'problem' | 'solution';
+export function inkAreaAt(layout: WorksheetLayout, y: number): InkArea | null {
+  if (y < 0 || y > 1) return null;
+  if (layout.version === 2) return 'worksheet';
+  const pixelY = y * layout.height;
+  return pixelY < layout.solution_top - REGION_GAP ? 'problem' : pixelY >= layout.solution_top ? 'solution' : null;
+}
+export type InkEvent = { id: string; type: 'stroke' | 'erase'; area: InkArea; points: Point[]; stroke_id?: string | null; started_at: string; ended_at: string; received_at?: string; worksheet_layout?: WorksheetLayout } & Partial<InkStyle>;
 
 export function liveStrokes(events: InkEvent[]) {
   const strokes = new Map<string, InkEvent>();
